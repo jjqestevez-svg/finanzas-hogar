@@ -1,0 +1,1460 @@
+// =====================================================================
+//  FINANZAS HOGAR · Interfaz
+// =====================================================================
+import * as C from './core.js';
+import { SupabaseStore, DemoStore, DEMO_PASS } from './data.js';
+import { I } from './icons.js';
+import * as Sec from './security.js';
+
+const { esc, clp, pct, mesLabel, COMUN } = C;
+const CFG = window.FH_CONFIG || {};
+const $ = (s, r = document) => r.querySelector(s);
+
+const S = {
+  store: null, db: null, yo: null, mes: C.mesActual(), tab: 'inicio', sub: null,
+  rates: null, ratesCache: {}, totales: {}, filtroCostos: 'activos', busy: false,
+};
+
+// ---------------------------------------------------------------------
+//  Utilidades de UI
+// ---------------------------------------------------------------------
+function toast(msg, bad = false) {
+  const t = $('#toast');
+  t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false;
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, bad ? 5000 : 2800);
+}
+function aplicarAnchos(root = document) {
+  root.querySelectorAll('[data-w]').forEach((el) => { el.style.width = Math.max(0, Math.min(100, Number(el.dataset.w))) + '%'; });
+}
+function abrirSheet(html) {
+  const w = $('#sheet-wrap'); const s = $('#sheet');
+  s.innerHTML = `<div class="grab"></div>${html}`;
+  w.hidden = false; aplicarAnchos(s);
+  document.body.style.overflow = 'hidden';
+  const f = s.querySelector('input:not([type=hidden]):not([type=file]):not([type=checkbox]), select, textarea');
+  if (f && window.innerWidth > 700) f.focus();
+}
+function cerrarSheet() { $('#sheet-wrap').hidden = true; $('#sheet').innerHTML = ''; document.body.style.overflow = ''; }
+const sheetHead = (t, sub = '') => `<div class="sheet-h"><div><h2>${esc(t)}</h2>${sub ? `<small>${esc(sub)}</small>` : ''}</div><button class="icon-btn flat" data-a="cerrarSheet" aria-label="Cerrar">${I.x}</button></div>`;
+
+const miembro = (id) => S.db.miembros.find((m) => m.id === id);
+const nombre = (id) => (id === COMUN ? (S.db.ajustes.nombre_cuenta || 'Cuenta común') : miembro(id)?.nombre || '¿?');
+function av(id, cls = '') {
+  if (id === COMUN) return `<span class="av ccomun ${cls}" title="Cuenta común">${I.bank}</span>`;
+  const m = miembro(id);
+  return `<span class="av c${m?.color ?? 7} ${cls}" title="${esc(m?.nombre)}">${esc((m?.nombre || '?')[0])}</span>`;
+}
+const activos = () => S.db.miembros.filter((m) => m.activo !== false);
+const categorias = () => (S.db.ajustes.categorias?.length ? S.db.ajustes.categorias : C.CATEGORIAS_BASE);
+const mesCerrado = (mes) => S.db.cierres.some((c) => c.mes === mes);
+const esAdmin = () => S.yo?.rol === 'admin';
+const solicitudesPendientes = () => (esAdmin() ? S.db.solicitudes.filter((x) => x.estado === 'pendiente') : []);
+const representa = (id) => id === S.yo.id || (id === COMUN && (!S.db.ajustes.admin_cuenta || S.db.ajustes.admin_cuenta === S.yo.id));
+const misLiquidaciones = () => ({
+  pagar: S.db.liquidaciones.filter((l) => l.estado === 'pendiente' && representa(l.de)),
+  confirmar: S.db.liquidaciones.filter((l) => l.estado === 'informada' && representa(l.a)),
+});
+const puedeVerIngresos = (id) => id === S.yo.id || miembro(id)?.compartir_ingresos !== false;
+const fechaTxt = (f) => (f ? new Date(String(f).length === 10 ? f + 'T12:00:00' : f).toLocaleDateString('es-CL', { day: 'numeric', month: 'short' }) : '');
+const fechaHora = (f) => new Date(f).toLocaleString('es-CL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+function tiempoRestante(iso) {
+  if (!iso) return '';
+  const ms = new Date(iso) - new Date();
+  if (ms <= 0) return 'plazo vencido';
+  const h = Math.round(ms / 3600000);
+  return h >= 48 ? `quedan ${Math.round(h / 24)} días` : `quedan ${h} h`;
+}
+function defaultFecha(mes) { return mes === C.mesActual() ? C.hoyISO() : `${mes}-${String(Math.min(C.ultimoDiaDelMes(mes), 28)).padStart(2, '0')}`; }
+
+async function ratesDe(fecha) {
+  if (S.ratesCache[fecha]) return S.ratesCache[fecha];
+  try {
+    const r = await S.store.fn('indicadores', { query: { fecha } });
+    S.ratesCache[fecha] = r; return r;
+  } catch { return S.rates; }
+}
+
+async function log(objeto_tipo, objeto_id, accion, detalle = null) {
+  try { await S.store.insert('historial', { objeto_tipo, objeto_id: objeto_id ? String(objeto_id) : null, accion, detalle, miembro_id: S.yo.id }); }
+  catch (e) { console.warn('historial', e.message); }
+}
+function notificar(evento, detalle) {
+  if (S.db.ajustes.notificar === false) return;
+  S.store.fn('notificar', { body: { evento, detalle } }).catch(() => {});
+}
+
+async function recargar() {
+  S.db = await S.store.loadAll();
+  S.yo = S.db.miembros.find((m) => m.id === S.session.userId && m.activo !== false);
+  if (!S.yo) { const e = new Error('Acceso pendiente'); e.pendiente = true; throw e; }
+  await cargarTotales(S.mes);
+}
+async function cargarTotales(mes) {
+  const [a, b] = await Promise.all([S.store.totales(mes), S.store.totales(C.addMes(mes, -1))]);
+  S.totales[mes] = a; S.totales[C.addMes(mes, -1)] = b;
+}
+async function guardar(fn, okMsg) {
+  if (S.busy) return;
+  S.busy = true;
+  const btn = $('#sheet button[type=submit]');
+  const txt = btn?.innerHTML;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>'; }
+  try {
+    await fn();
+    await recargar();
+    cerrarSheet();
+    if (okMsg) toast(okMsg);
+    render();
+  } catch (e) {
+    toast(e.message || 'Ocurrió un error', true);
+    if (btn) { btn.disabled = false; btn.innerHTML = txt; }
+  } finally { S.busy = false; }
+}
+
+function balance(mes = S.mes) {
+  const cierre = S.db.cierres.find((c) => c.mes === mes);
+  if (cierre) return { ...cierre.snapshot, fuente: 'cierre', cierre };
+  return C.calcularMes(S.db, mes, S.rates, S.totales[mes] || {});
+}
+
+// ---------------------------------------------------------------------
+//  Arranque
+// ---------------------------------------------------------------------
+async function boot() {
+  const prod = CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY;
+  try {
+    S.store = prod ? new SupabaseStore(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : new DemoStore();
+  } catch (e) {
+    $('#app').innerHTML = `<div class="auth"><div class="alert bad">${I.alert}<span>No se pudo iniciar: ${esc(e.message)}</span></div></div>`;
+    return;
+  }
+  S.store.onAuth((ev) => {
+    if (ev === 'PASSWORD_RECOVERY') setTimeout(() => sheetNuevaClave(true), 300);
+    if (ev === 'SIGNED_OUT') { S.session = null; vistaLogin(); }
+  });
+  S.rates = await ratesDe(C.hoyISO());
+  S.session = await S.store.session();
+  if (S.session && Sec.sesionNoRecordadaExpirada(S.session.userId)) { await S.store.logout(); S.session = null; }
+  if (!S.session) return vistaLogin();
+  if (Sec.tienePin(S.session.userId)) return vistaBloqueo();
+  await entrar();
+}
+
+async function entrar() {
+  $('#app').innerHTML = '<div class="boot"><div class="logo-big">FH</div><p>Cargando tus datos…</p></div>';
+  try {
+    await recargar();
+  } catch (e) {
+    if (e.pendiente) return vistaEspera();
+    $('#app').innerHTML = `<div class="auth"><div class="alert bad">${I.alert}<span>${esc(e.message)}</span></div><button class="btn" data-a="salir">Cerrar sesión</button></div>`;
+    return;
+  }
+  Sec.recordarPerfil({ email: S.yo.email, nombre: S.yo.nombre, color: S.yo.color });
+  Sec.iniciarAutobloqueo(S.session.userId, () => vistaBloqueo());
+  await procesarTacitos();
+  render();
+  if (!Sec.tienePin(S.yo.id) && !Sec.pinOfrecido(S.yo.id)) setTimeout(sheetOfrecerPin, 600);
+}
+
+// Aprobación tácita: si venció el plazo y nadie rechazó, se aprueba
+async function procesarTacitos() {
+  let cambios = 0;
+  for (const c of S.db.costos.filter((x) => x.estado === 'pendiente')) {
+    const v = C.estadoVotacion(c, 'costo', S.db.votos, S.db.miembros);
+    if (v.aprobable) {
+      try { await S.store.update('costos', c.id, { estado: 'aprobado' }); await log('costo', c.id, v.tacito ? 'Aprobado tácitamente (plazo vencido sin rechazos)' : 'Aprobado por todos', { nombre: c.nombre }); cambios++; } catch { /* otro miembro ya lo hizo */ }
+    }
+  }
+  for (const p of S.db.prestamos.filter((x) => x.estado === 'pendiente')) {
+    const v = C.estadoVotacion(p, 'prestamo', S.db.votos, S.db.miembros);
+    if (v.aprobable) {
+      try { await S.store.update('prestamos', p.id, { estado: 'aprobado', mes_desembolso: C.mesActual() }); await log('prestamo', p.id, v.tacito ? 'Préstamo aprobado tácitamente' : 'Préstamo aprobado', { monto: p.monto }); cambios++; } catch { /* */ }
+    }
+  }
+  if (cambios) await recargar();
+}
+
+// ---------------------------------------------------------------------
+//  Login, PIN y bloqueo
+// ---------------------------------------------------------------------
+function vistaLogin(emailPref = '', modo = 'login') {
+  if (modo === 'registro') return vistaRegistro();
+  const perfiles = Sec.perfiles();
+  const demo = S.store.modo === 'demo';
+  const sel = emailPref || perfiles[0]?.email || '';
+  $('#app').innerHTML = `
+  ${demo ? '<div class="demo-banner">MODO DEMO · datos de ejemplo guardados solo en este navegador</div>' : ''}
+  <div class="auth">
+    <div class="logo-big">FH</div>
+    <h1>Finanzas Hogar</h1>
+    <p class="sub">${esc(CFG.NOMBRE_HOGAR || 'Hogar')}</p>
+    ${perfiles.length ? `<div class="perfiles">${perfiles.map((p) => `
+      <button type="button" class="perfil ${p.email === sel ? 'sel' : ''}" data-a="elegirPerfil" data-email="${esc(p.email)}">
+        <span class="av lg c${Number(p.color) || 0}">${esc((p.nombre || '?')[0])}</span><b>${esc(p.nombre)}</b><small>${esc(p.email)}</small>
+      </button>`).join('')}</div>` : ''}
+    <form data-form="login" class="card" autocomplete="on">
+      <label class="f">Correo<input type="email" name="email" required autocomplete="username" value="${esc(sel)}" inputmode="email"></label>
+      <label class="f">Contraseña<input type="password" name="password" required autocomplete="current-password" minlength="6"></label>
+      <label class="check"><input type="checkbox" name="recordar" checked> Recordarme en este dispositivo</label>
+      <button class="btn block" type="submit">${I.lock} Ingresar</button>
+      <button class="btn ghost block" type="button" data-a="olvideClave">Olvidé mi contraseña</button>
+    </form>
+    <button class="btn sec block" type="button" data-a="irRegistro">${I.users} ¿Primera vez? Solicitar acceso</button>
+    ${demo ? `<div class="alert info">${I.info}<span>Para probar: <b>beatriz@demo.cl</b>, <b>pablo@demo.cl</b> o <b>juan@demo.cl</b> (administrador) con la clave <b>${DEMO_PASS}</b>. También puedes crear una cuenta nueva y aprobarla entrando como Juan.</span></div>` : ''}
+    <p class="muted u-center"><small>${I.shield} Conexión cifrada · datos protegidos por usuario</small></p>
+  </div>`;
+}
+
+function vistaRegistro() {
+  $('#app').innerHTML = `
+  ${S.store.modo === 'demo' ? '<div class="demo-banner">MODO DEMO · datos de ejemplo guardados solo en este navegador</div>' : ''}
+  <div class="auth">
+    <div class="logo-big">FH</div>
+    <h1>Solicitar acceso</h1>
+    <p class="sub">Crea tu cuenta. El administrador del hogar debe aprobarla antes de que puedas ver los datos.</p>
+    <form data-form="registro" class="card" autocomplete="on">
+      <label class="f">Tu nombre<input type="text" name="nombre" required maxlength="60" autocomplete="given-name"></label>
+      <label class="f">Correo<input type="email" name="email" required autocomplete="username" inputmode="email"></label>
+      <label class="f">Contraseña<small>Mínimo 10 caracteres</small><input type="password" name="password" required minlength="10" autocomplete="new-password"></label>
+      <label class="f">Repite la contraseña<input type="password" name="password2" required minlength="10" autocomplete="new-password"></label>
+      <label class="f">Mensaje para el administrador (opcional)<textarea name="mensaje" maxlength="300" placeholder="Ej: Soy Pablo, tu hermano"></textarea></label>
+      <button class="btn block" type="submit">${I.check} Crear cuenta y pedir acceso</button>
+    </form>
+    <button class="btn ghost block" type="button" data-a="irLogin">Ya tengo cuenta: ingresar</button>
+  </div>`;
+}
+async function onRegistro(fd) {
+  const btn = $('form[data-form=registro] button[type=submit]');
+  if (fd.get('password') !== fd.get('password2')) return toast('Las contraseñas no coinciden', true);
+  btn.disabled = true;
+  try {
+    if (!Sec.permitirIntento()) throw new Error('Demasiados intentos. Espera un minuto.');
+    const datos = { nombre: fd.get('nombre').trim(), email: fd.get('email').trim(), password: fd.get('password'), mensaje: String(fd.get('mensaje') || '').trim().slice(0, 300) };
+    const ses = await S.store.signUp(datos);
+    if (!ses) {
+      $('#app').innerHTML = `<div class="auth"><div class="logo-big">FH</div><h1>Revisa tu correo</h1>
+        <p class="sub">Te enviamos un enlace a <b>${esc(datos.email)}</b> para confirmar tu cuenta. Después vuelve aquí e ingresa: tu solicitud se enviará al administrador.</p>
+        <button class="btn block" data-a="irLogin">Ir a ingresar</button></div>`;
+      return;
+    }
+    S.session = ses;
+    await entrar();
+  } catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+
+// Pantalla para quien tiene cuenta pero aún no es integrante aprobado
+async function vistaEspera() {
+  Sec.detenerAutobloqueo();
+  const uidYo = S.session.userId;
+  let sol = (S.db?.solicitudes || []).find((x) => x.id === uidYo);
+  if (!sol) {
+    // primera vez que entra: se crea la solicitud con los datos del registro
+    try {
+      sol = await S.store.insert('solicitudes', {
+        id: uidYo, email: S.session.email, nombre: (S.session.nombre || S.session.email.split('@')[0]).slice(0, 60),
+        mensaje: S.session.mensaje || null, estado: 'pendiente',
+      });
+      S.store.fn('acceso', { body: { accion: 'solicitar' } }).catch(() => {});
+    } catch (e) {
+      $('#app').innerHTML = `<div class="auth"><div class="alert bad">${I.alert}<span>No se pudo enviar tu solicitud: ${esc(e.message)}</span></div><button class="btn" data-a="salir">Cerrar sesión</button></div>`;
+      return;
+    }
+  }
+  const txt = {
+    pendiente: ['Solicitud enviada', `Hola ${esc(sol.nombre)}. El administrador del hogar recibió tu solicitud y debe aprobarla. Te avisaremos por correo; mientras tanto no puedes ver los datos del hogar.`, 'info'],
+    rechazada: ['Solicitud no aprobada', 'El administrador no aprobó tu acceso. Si crees que es un error, contáctalo directamente.', 'bad'],
+    aprobada: ['Acceso desactivado', 'Tu acceso al hogar fue desactivado por el administrador.', 'warn'],
+  }[sol.estado] || ['Acceso pendiente', '', 'info'];
+  $('#app').innerHTML = `
+  ${S.store.modo === 'demo' ? '<div class="demo-banner">MODO DEMO · datos de ejemplo guardados solo en este navegador</div>' : ''}
+  <div class="auth">
+    <div class="logo-big">FH</div>
+    <h1>${txt[0]}</h1>
+    <div class="alert ${txt[2]}">${sol.estado === 'pendiente' ? I.clock : I.alert}<span>${txt[1]}</span></div>
+    <p class="muted u-center"><small>Cuenta: ${esc(S.session.email)}</small></p>
+    ${sol.estado === 'pendiente' ? `<button class="btn block" data-a="revisarAcceso">${I.check} Ya me aprobaron: revisar</button>` : ''}
+    <button class="btn ghost block" data-a="salir">Cerrar sesión</button>
+  </div>`;
+}
+
+async function onLogin(fd) {
+  const btn = $('form[data-form=login] button[type=submit]');
+  btn.disabled = true;
+  try {
+    if (!Sec.permitirIntento()) throw new Error('Demasiados intentos. Espera un minuto.');
+    S.session = await S.store.login(fd.get('email'), fd.get('password'));
+    Sec.marcarRecordar(S.session.userId, fd.get('recordar') === 'on');
+    await entrar();
+  } catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+
+function vistaBloqueo(error = '') {
+  const p = Sec.perfiles().find((x) => x.email === S.session?.email) || {};
+  S.pinBuf = '';
+  $('#app').innerHTML = `
+  <div class="auth">
+    <span class="av lg c${Number(p.color) || 0} u-mxa">${esc((p.nombre || '?')[0])}</span>
+    <h1>Hola${p.nombre ? ', ' + esc(p.nombre) : ''}</h1>
+    <p class="sub">Ingresa tu PIN para desbloquear</p>
+    <div class="pin-dots" id="pin-dots">${'<i></i>'.repeat(4)}</div>
+    <p class="neg u-center u-minh">${esc(error)}</p>
+    <div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button type="button" data-a="pinKey" data-k="${n}">${n}</button>`).join('')}
+      <button type="button" class="flat" data-a="salir">Salir</button><button type="button" data-a="pinKey" data-k="0">0</button><button type="button" class="flat" data-a="pinKey" data-k="del">Borrar</button></div>
+  </div>`;
+}
+async function pinKey(k) {
+  if (k === 'del') S.pinBuf = S.pinBuf.slice(0, -1);
+  else if (S.pinBuf.length < 4) S.pinBuf += k;
+  document.querySelectorAll('#pin-dots i').forEach((el, i) => el.classList.toggle('on', i < S.pinBuf.length));
+  if (S.pinBuf.length === 4) {
+    const ok = await Sec.verificarPin(S.session.userId, S.pinBuf);
+    if (ok === true) { if (S.db) { Sec.iniciarAutobloqueo(S.session.userId, () => vistaBloqueo()); render(); } else await entrar(); }
+    else if (ok === 'bloqueado') { await salir(); toast('Demasiados intentos: inicia sesión con tu contraseña', true); }
+    else vistaBloqueo(`PIN incorrecto (${ok} intentos restantes)`);
+  }
+}
+function sheetOfrecerPin() {
+  Sec.marcarPinOfrecido(S.yo.id);
+  abrirSheet(`${sheetHead('Desbloqueo rápido')}
+  <p>Crea un PIN de 4 dígitos para entrar más rápido en este dispositivo. Tu sesión queda protegida y la app se bloquea sola tras unos minutos sin uso.</p>
+  <form data-form="pin">
+    <label class="f">Nuevo PIN<input type="password" name="pin" inputmode="numeric" pattern="\\d{4}" maxlength="4" required autocomplete="new-password"></label>
+    <label class="f">Repite el PIN<input type="password" name="pin2" inputmode="numeric" pattern="\\d{4}" maxlength="4" required autocomplete="new-password"></label>
+    <button class="btn block" type="submit">Activar PIN</button>
+    <button class="btn ghost block" type="button" data-a="cerrarSheet">Ahora no</button>
+  </form>`);
+}
+function sheetNuevaClave(recuperacion = false) {
+  abrirSheet(`${sheetHead(recuperacion ? 'Crea tu nueva contraseña' : 'Cambiar contraseña')}
+  <form data-form="clave">
+    <label class="f">Nueva contraseña<small>Mínimo 10 caracteres. Usa una frase que no uses en otro sitio.</small><input type="password" name="p1" minlength="10" required autocomplete="new-password"></label>
+    <label class="f">Repítela<input type="password" name="p2" minlength="10" required autocomplete="new-password"></label>
+    <button class="btn block" type="submit">Guardar</button>
+  </form>`);
+}
+async function salir() {
+  Sec.detenerAutobloqueo();
+  await S.store.logout();
+  S.db = null; S.session = null;
+  vistaLogin();
+}
+
+// ---------------------------------------------------------------------
+//  Render principal
+// ---------------------------------------------------------------------
+const TABS = [
+  ['inicio', 'Inicio', I.home], ['ingresos', 'Ingresos', I.wallet], ['costos', 'Costos', I.receipt],
+  ['aprobar', 'Aprobar', I.check], ['balance', 'Balance', I.scale],
+];
+function pendientesParaMi() {
+  const c = S.db.costos.filter((x) => x.estado === 'pendiente' && x.creado_por !== S.yo.id
+    && !C.estadoVotacion(x, 'costo', S.db.votos, S.db.miembros).aprueban.has(S.yo.id)
+    && !C.estadoVotacion(x, 'costo', S.db.votos, S.db.miembros).rechazan.has(S.yo.id));
+  const p = S.db.prestamos.filter((x) => x.estado === 'pendiente' && x.solicitante !== S.yo.id
+    && !C.estadoVotacion(x, 'prestamo', S.db.votos, S.db.miembros).aprueban.has(S.yo.id)
+    && !C.estadoVotacion(x, 'prestamo', S.db.votos, S.db.miembros).rechazan.has(S.yo.id));
+  const l = misLiquidaciones();
+  return c.length + p.length + l.pagar.length + l.confirmar.length + solicitudesPendientes().length;
+}
+
+function render() {
+  if (!S.db) return;
+  const pend = pendientesParaMi();
+  const vistas = {
+    inicio: vInicio, ingresos: vIngresos, costos: vCostos, aprobar: vAprobar, balance: vBalance, mas: vMas,
+    presupuestos: vPresupuestos, prestamos: vPrestamos, terceros: vTerceros, aportes: vAportes,
+    cartola: vCartola, historial: vHistorial, config: vConfig,
+  };
+  const vista = vistas[S.sub || S.tab] || vInicio;
+  const conMes = !['aprobar', 'mas', 'historial', 'config', 'prestamos'].includes(S.sub || S.tab);
+  const cerrado = mesCerrado(S.mes);
+  $('#app').innerHTML = `
+  ${S.store.modo === 'demo' ? '<div class="demo-banner">MODO DEMO · datos de ejemplo en este navegador</div>' : ''}
+  <header class="top">
+    ${S.sub ? `<button class="icon-btn" data-a="volver" aria-label="Volver">${I.back}</button>` : av(S.yo.id)}
+    <div class="t"><h1>${esc(TITULOS[S.sub || S.tab] || 'Finanzas Hogar')}</h1><small>${esc(CFG.NOMBRE_HOGAR || '')}</small></div>
+    <button class="icon-btn" data-a="tab" data-t="mas" aria-label="Más opciones">${I.menu}</button>
+  </header>
+  ${conMes ? `<div class="mes-sel">
+    <button class="icon-btn flat" data-a="mes" data-d="-1" aria-label="Mes anterior">${I.left}</button>
+    <b>${mesLabel(S.mes)}${cerrado ? ' <span class="chip ok">Cerrado</span>' : ''}</b>
+    <button class="icon-btn flat" data-a="mes" data-d="1" aria-label="Mes siguiente">${I.right}</button></div>` : ''}
+  <main id="main">${vista()}</main>
+  <nav class="nav">${TABS.map(([id, txt, ico]) => `<button data-a="tab" data-t="${id}" class="${S.tab === id && !S.sub ? 'on' : ''}">${ico}<span>${txt}</span>${id === 'aprobar' && pend ? `<span class="badge">${pend}</span>` : ''}</button>`).join('')}</nav>`;
+  aplicarAnchos();
+}
+const TITULOS = {
+  inicio: 'Inicio', ingresos: 'Ingresos', costos: 'Costos del hogar', aprobar: 'Aprobaciones', balance: 'Balance mensual',
+  mas: 'Más opciones', presupuestos: 'Presupuestos', prestamos: 'Préstamos familiares', terceros: 'Gastos por otro',
+  aportes: 'Cuenta común', cartola: 'Cartola y conciliación', historial: 'Historial', config: 'Configuración',
+};
+
+// ---------------------------------------------------------------------
+//  INICIO
+// ---------------------------------------------------------------------
+function vInicio() {
+  const b = balance();
+  const yo = S.yo.id;
+  const net = b.nets[yo] || 0;
+  const cuota = b.cuota[yo] || 0;
+  const puse = (b.credito[yo] || 0);
+  const ml = misLiquidaciones();
+  const pend = pendientesParaMi() - ml.pagar.length - ml.confirmar.length - solicitudesPendientes().length;
+  const solic = solicitudesPendientes().length;
+  const hoy = new Date();
+  const ultimoDia = S.mes === C.mesActual() && hoy.getDate() === C.ultimoDiaDelMes(S.mes);
+  const porPagar = (b.avisos || []).filter((a) => a.tipo === 'por_pagar');
+  const presu = alertasPresupuesto(b);
+  return `
+  <section class="card hero">
+    <small>Hola ${esc(S.yo.nombre)} · tu aporte de ${mesLabel(S.mes).toLowerCase()}</small>
+    <div class="big">${clp(cuota)}</div>
+    <small>${b.totalIngresos ? `${pct((b.ingresos[yo] || 0) / b.totalIngresos)} de los ingresos del hogar` : 'Aún no hay ingresos registrados este mes'}${b.ajustePiso ? ' · ajustado por piso de equidad' : ''}</small>
+    <div class="grid2 u-mt12">
+      <div class="kpi"><small>Ya pusiste</small><b>${clp(puse)}</b></div>
+      <div class="kpi"><small>${net < 0 ? 'Te falta aportar' : 'Te deben'}</small><b>${clp(Math.abs(net))}</b></div>
+    </div>
+  </section>
+  ${ultimoDia && !mesCerrado(S.mes) ? `<div class="alert warn">${I.calendar}<span><b>Hoy es el último día del mes.</b> Revisa el balance y ciérralo.</span></div>` : ''}
+  ${alertasSaldos()}
+  ${solic ? `<div class="alert warn tap" data-a="tab" data-t="aprobar">${I.users}<span><b>${solic}</b> persona${solic > 1 ? 's piden' : ' pide'} acceso al hogar. Toca para revisar.</span></div>` : ''}
+  ${pend ? `<div class="alert info tap" data-a="tab" data-t="aprobar">${I.check}<span>Tienes <b>${pend}</b> solicitud${pend > 1 ? 'es' : ''} esperando tu aprobación.</span></div>` : ''}
+  ${presu.map((p) => `<div class="alert ${p.sobre ? 'bad' : 'warn'}">${I.alert}<span>Presupuesto <b>${esc(p.categoria)}</b>: ${clp(p.gasto)} de ${clp(p.monto)} (${pct(p.gasto / p.monto)}).</span></div>`).join('')}
+  <div class="quick u-mt12">
+    <button data-a="nuevoIngreso">${I.wallet}<span>Registrar ingreso</span></button>
+    <button data-a="elegirCostoPago">${I.receipt}<span>Registrar pago</span></button>
+    <button data-a="nuevoCosto">${I.plus}<span>Nuevo costo</span></button>
+    <button data-a="nuevoTercero">${I.users}<span>Pagué por otro</span></button>
+  </div>
+  <div class="sec-t"><h2>Resumen del hogar</h2><button class="btn ghost sm" data-a="tab" data-t="balance">Ver balance</button></div>
+  <section class="card">
+    <div class="grid2">
+      <div class="kpi"><small>Costos compartidos</small><b>${clp(b.totalCostos)}</b></div>
+      <div class="kpi"><small>Ingresos del hogar</small><b>${clp(b.totalIngresos)}</b></div>
+    </div>
+    <p class="u-mt12"><small>Aporte de cada integrante</small></p>
+    <div class="stack">${activos().map((m) => `<div class="bar-fill c${m.color}" data-w="${b.totalCostos ? (b.cuota[m.id] || 0) / b.totalCostos * 100 : 0}"></div>`).join('')}</div>
+    <div class="chips u-mt8">${activos().map((m) => `<span class="chip">${av(m.id, 'sm')} ${esc(m.nombre)} ${b.totalCostos ? pct((b.cuota[m.id] || 0) / b.totalCostos) : '–'}</span>`).join('')}</div>
+  </section>
+  ${porPagar.length ? `<div class="sec-t"><h2>Por pagar este mes</h2><span class="chip warn">${porPagar.length}</span></div>
+  <section class="card list">${porPagar.slice(0, 8).map(({ costo: c }) => `
+    <div class="row tap" data-a="registrarPago" data-id="${c.id}"><div class="ico">${I.receipt}</div>
+      <div class="grow"><b>${esc(c.nombre)}</b><small>${esc(c.categoria)} · ${esc(C.PERIODO_TXT[c.periodicidad])}</small></div>
+      <div class="end"><b>${C.montoTxt(c.monto, c.moneda)}</b><br><small class="pos">Pagar ›</small></div></div>`).join('')}
+    ${porPagar.length > 8 ? `<button class="btn ghost block" data-a="tab" data-t="costos">Ver todos</button>` : ''}</section>` : ''}
+  <p class="muted u-center u-mt18"><small>UF ${C.num(S.rates?.uf)} · Dólar ${C.num(S.rates?.usd)} · ${esc(S.rates?.fuente || '')}</small></p>`;
+}
+function alertasSaldos() {
+  const { pagar, confirmar } = misLiquidaciones();
+  return pagar.map((l) => `<div class="alert bad tap" data-a="irMes" data-m="${l.mes}">${I.alert}<span>Debes transferir <b>${clp(l.monto)}</b> a ${esc(nombre(l.a))} (cierre de ${mesLabel(l.mes).toLowerCase()}). Toca para marcarlo como pagado.</span></div>`).join('')
+    + confirmar.map((l) => `<div class="alert info tap" data-a="irMes" data-m="${l.mes}">${I.check}<span>${esc(nombre(l.de))} informó que te transfirió <b>${clp(l.monto)}</b>. Toca para confirmar.</span></div>`).join('');
+}
+function alertasPresupuesto(b) {
+  const g = C.gastoPorCategoria(b);
+  return S.db.presupuestos.filter((p) => p.monto_mensual > 0 && (g[p.categoria] || 0) >= p.monto_mensual * 0.9)
+    .map((p) => ({ categoria: p.categoria, monto: p.monto_mensual, gasto: g[p.categoria] || 0, sobre: (g[p.categoria] || 0) > p.monto_mensual }));
+}
+
+// ---------------------------------------------------------------------
+//  INGRESOS
+// ---------------------------------------------------------------------
+function vIngresos() {
+  const mios = S.db.ingresos.filter((i) => i.mes === S.mes && i.miembro_id === S.yo.id).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const tot = S.totales[S.mes] || {};
+  const total = Object.values(tot).reduce((s, v) => s + v, 0);
+  const cerrado = mesCerrado(S.mes);
+  return `
+  <section class="card">
+    <h2>Ingresos del hogar</h2>
+    <p class="mid">${clp(total)}</p>
+    <div class="list">${activos().map((m) => {
+      const v = tot[m.id] || 0;
+      return `<div class="row">${av(m.id)}<div class="grow"><b>${esc(m.nombre)}${m.id === S.yo.id ? ' (tú)' : ''}</b>
+        <div class="bar"><div class="bar-fill c${m.color}" data-w="${total ? v / total * 100 : 0}"></div></div></div>
+        <div class="end"><b>${total ? pct(v / total) : '–'}</b><br><small>${puedeVerIngresos(m.id) ? clp(v) : 'privado'}</small></div></div>`;
+    }).join('')}</div>
+  </section>
+  <div class="sec-t"><h2>Mis ingresos de ${mesLabel(S.mes).toLowerCase()}</h2></div>
+  <section class="card list">
+    ${mios.length ? mios.map((i) => `
+      <div class="row tap" data-a="verIngreso" data-id="${i.id}"><div class="ico">${I.wallet}</div>
+        <div class="grow"><b>${esc(C.TIPOS_INGRESO[i.tipo] || i.tipo)}</b><small>${esc(i.descripcion || '')} · ${fechaTxt(i.fecha)}${i.comprobante ? ' · 📎' : ''}</small></div>
+        <div class="end"><b>${clp(i.monto_clp)}</b>${i.moneda !== 'CLP' ? `<br><small>${C.montoTxt(i.monto_original, i.moneda)}</small>` : ''}</div></div>`).join('')
+    : `<div class="empty">${I.wallet}<p>Sin ingresos registrados este mes.</p></div>`}
+  </section>
+  ${!cerrado ? `<button class="btn block" data-a="nuevoIngreso">${I.camera} Registrar ingreso con foto</button>` : `<div class="alert ok">${I.lock}<span>Este mes está cerrado.</span></div>`}
+  ${otrosIngresosVisibles()}`;
+}
+function otrosIngresosVisibles() {
+  const otros = S.db.ingresos.filter((i) => i.mes === S.mes && i.miembro_id !== S.yo.id);
+  if (!otros.length) return '';
+  return `<details class="card"><summary>Ver detalle de ingresos compartidos por otros</summary><div class="list">${otros.map((i) => `
+    <div class="row">${av(i.miembro_id, 'sm')}<div class="grow"><span>${esc(C.TIPOS_INGRESO[i.tipo] || i.tipo)}</span><small>${esc(i.descripcion || '')} · ${fechaTxt(i.fecha)}</small></div><div class="end"><b>${clp(i.monto_clp)}</b></div></div>`).join('')}</div></details>`;
+}
+
+function campoArchivo(tipoIA) {
+  return `<input type="hidden" name="tipo_ia" value="${tipoIA}">
+  <label class="drop" id="drop">${I.camera}<b>Foto o PDF del comprobante</b><small>Toca para tomar una foto o elegir un archivo</small>
+    <input type="file" name="archivo" accept="image/*,application/pdf" class="hide" data-change="archivo"></label>
+  <div id="ia-zona" class="hide"><button type="button" class="btn sec block" data-a="leerIA">${I.sparkle} Leer comprobante con IA</button></div>`;
+}
+function selectMoneda(val = 'CLP') {
+  return `<select name="moneda">${['CLP', 'UF', 'USD'].map((m) => `<option ${m === val ? 'selected' : ''}>${m}</option>`).join('')}</select>`;
+}
+
+function sheetIngreso(ing) {
+  const r = ing || {};
+  abrirSheet(`${sheetHead(ing ? 'Editar ingreso' : 'Registrar ingreso', 'Monto LÍQUIDO que recibiste')}
+  <form data-form="ingreso">
+    <input type="hidden" name="id" value="${esc(r.id || '')}">
+    ${ing ? '' : campoArchivo('ingreso')}
+    <label class="f">Tipo de ingreso<select name="tipo">${Object.entries(C.TIPOS_INGRESO).map(([k, v]) => `<option value="${k}" ${r.tipo === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label class="f">Descripción<input type="text" name="descripcion" maxlength="200" value="${esc(r.descripcion || '')}" placeholder="Ej: Liquidación noviembre"></label>
+    <div class="inline"><label class="f w30">Moneda${selectMoneda(r.moneda)}</label>
+      <label class="f">Monto líquido<input type="number" name="monto" step="any" min="0" required inputmode="decimal" value="${esc(r.monto_original ?? '')}"></label></div>
+    <label class="f">Fecha en que llegó<input type="date" name="fecha" required value="${esc(r.fecha || defaultFecha(S.mes))}"></label>
+    <button class="btn block" type="submit">${I.check} Guardar ingreso</button>
+    ${ing ? `<button class="btn bad block" type="button" data-a="borrar" data-t="ingresos" data-id="${ing.id}">Eliminar</button>` : ''}
+  </form>`);
+}
+async function guardarIngreso(fd) {
+  const fecha = fd.get('fecha');
+  const mes = C.mesDeFecha(fecha);
+  if (mesCerrado(mes)) throw new Error('Ese mes ya está cerrado');
+  const moneda = fd.get('moneda');
+  const monto = Number(fd.get('monto'));
+  if (!(monto >= 0)) throw new Error('Monto inválido');
+  const r = moneda === 'CLP' ? { uf: 1, usd: 1 } : await ratesDe(fecha);
+  const t = C.tasa(moneda, r);
+  if (!t) throw new Error('No hay valor de ' + moneda + ' para esa fecha');
+  const row = {
+    miembro_id: S.yo.id, mes, fecha, tipo: fd.get('tipo'), descripcion: String(fd.get('descripcion') || '').slice(0, 200),
+    moneda, monto_original: monto, tasa: t, monto_clp: Math.round(monto * t),
+  };
+  const id = fd.get('id');
+  if (id) { await S.store.update('ingresos', id, row); await log('ingreso', id, 'Ingreso editado', { monto_clp: row.monto_clp }); return; }
+  row.comprobante = await subirArchivoForm();
+  row.ia = S.iaUltimo || null;
+  const n = await S.store.insert('ingresos', row);
+  await log('ingreso', n.id, 'Ingreso registrado', { tipo: row.tipo, monto_clp: row.monto_clp });
+  if (mes !== S.mes) S.mes = mes;
+}
+
+// ---------------------------------------------------------------------
+//  Archivos e IA
+// ---------------------------------------------------------------------
+async function onArchivo(input) {
+  const f = input.files?.[0];
+  const drop = $('#drop');
+  S.archivo = null; S.iaUltimo = null;
+  if (!f) return;
+  try {
+    S.archivo = await Sec.prepararArchivo(f);
+    drop.classList.add('ok');
+    drop.innerHTML = S.archivo.blob.type.startsWith('image/')
+      ? `<img class="preview" alt="Comprobante" src="${URL.createObjectURL(S.archivo.blob)}"><small>${esc(f.name)} · ${Math.round(S.archivo.blob.size / 1024)} KB</small>`
+      : `${I.file}<b>${esc(f.name)}</b><small>${Math.round(S.archivo.blob.size / 1024)} KB</small>`;
+    drop.appendChild(input);
+    $('#ia-zona')?.classList.remove('hide');
+  } catch (e) { input.value = ''; toast(e.message, true); }
+}
+async function leerIA() {
+  if (!S.archivo) return toast('Primero adjunta el comprobante', true);
+  const form = $('#sheet form');
+  const tipo = form.tipo_ia.value;
+  const btn = $('#ia-zona button');
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Leyendo…';
+  try {
+    const data = await Sec.blobABase64(S.archivo.blob);
+    const r = await S.store.fn('ai', { body: { tipo, media: S.archivo.blob.type, data, proveedor: S.db.ajustes.proveedor, modelo: S.db.ajustes.modelo || '' } });
+    const x = r.resultado || {};
+    S.iaUltimo = { ...x, proveedor: r.proveedor };
+    if (tipo === 'cartola') { S.cartolaIA = x.movimientos || []; toast(`${S.cartolaIA.length} movimientos leídos`); btn.innerHTML = `${I.check} Leído`; return; }
+    if (x.monto != null && form.monto) form.monto.value = x.monto;
+    if (x.moneda && form.moneda) form.moneda.value = x.moneda;
+    if (x.fecha && form.fecha && /^\d{4}-\d{2}-\d{2}$/.test(x.fecha)) form.fecha.value = x.fecha;
+    if (x.tipo && form.tipo && C.TIPOS_INGRESO[x.tipo]) form.tipo.value = x.tipo;
+    if (form.descripcion && (x.descripcion || x.emisor)) form.descripcion.value = [x.emisor, x.descripcion].filter(Boolean).join(' · ').slice(0, 200);
+    if (form.nota && (x.descripcion || x.emisor)) form.nota.value = [x.emisor, x.descripcion].filter(Boolean).join(' · ').slice(0, 300);
+    btn.innerHTML = `${I.check} Leído${x.confianza != null ? ` (confianza ${Math.round(x.confianza * 100)}%)` : ''} · revisa los datos`;
+  } catch (e) {
+    btn.disabled = false; btn.innerHTML = `${I.sparkle} Reintentar lectura con IA`;
+    toast(e.message, true);
+  }
+}
+async function subirArchivoForm() {
+  if (!S.archivo) return null;
+  const p = await S.store.upload(S.archivo.blob, S.archivo.ext, S.yo.id);
+  S.archivo = null;
+  return p;
+}
+async function verArchivo(path) {
+  try {
+    const url = await S.store.fileUrl(path);
+    if (url.startsWith('data:image') || /\.(jpe?g|png|webp)(\?|$)/i.test(url.split('?')[0])) {
+      abrirSheet(`${sheetHead('Comprobante')}<img class="preview u-imgfull" alt="Comprobante" src="${esc(url)}">`);
+      // la URL puede contener '/' y '=' que esc() codifica: se asigna directo
+      $('#sheet img').src = url;
+    } else {
+      const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.click();
+    }
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------------
+//  COSTOS
+// ---------------------------------------------------------------------
+function estadoChip(e) {
+  return { pendiente: '<span class="chip warn">Por aprobar</span>', en_discusion: '<span class="chip bad">En discusión</span>',
+    aprobado: '<span class="chip ok">Aprobado</span>', rechazado: '<span class="chip bad">Rechazado</span>', archivado: '<span class="chip">Archivado</span>' }[e] || '';
+}
+function vCostos() {
+  const f = S.filtroCostos;
+  const pagosMes = S.db.pagos.filter((p) => p.mes === S.mes);
+  let lista = S.db.costos;
+  if (f === 'activos') lista = lista.filter((c) => C.costoActivoEnMes(c, S.mes));
+  if (f === 'pendientes') lista = lista.filter((c) => ['pendiente', 'en_discusion'].includes(c.estado));
+  if (f === 'anuales') lista = lista.filter((c) => C.esProvision(c) && c.estado === 'aprobado');
+  if (f === 'baja') lista = lista.filter((c) => c.estado === 'aprobado' && c.mes_fin && c.mes_fin < S.mes || ['rechazado', 'archivado'].includes(c.estado));
+  const grupos = {};
+  for (const c of lista) (grupos[c.categoria] ||= []).push(c);
+  const totalEst = lista.filter((c) => C.costoActivoEnMes(c, S.mes)).reduce((s, c) => s + (C.esProvision(c) ? C.provisionMensual(c, S.rates) : c.periodicidad === 'unico' ? 0 : C.aCLP(c.monto, c.moneda, S.rates)), 0);
+  return `
+  <div class="seg">${[['activos', 'Vigentes'], ['pendientes', 'Por aprobar'], ['anuales', 'Anuales'], ['baja', 'De baja'], ['todos', 'Todos']].map(([k, t]) => `<button class="${f === k ? 'on' : ''}" data-a="filtroCostos" data-f="${k}">${t}</button>`).join('')}</div>
+  ${f === 'activos' ? `<section class="card"><div class="grid2"><div class="kpi"><small>Costo mensual estimado</small><b>${clp(totalEst)}</b></div><div class="kpi"><small>Pagado este mes</small><b>${clp(pagosMes.reduce((s, p) => s + Number(p.monto_clp), 0))}</b></div></div></section>` : ''}
+  ${Object.keys(grupos).length ? Object.entries(grupos).sort().map(([cat, cs]) => `
+    <div class="sec-t"><h2>${esc(cat)}</h2><small>${cs.length}</small></div>
+    <section class="card list">${cs.map((c) => {
+      const pagado = pagosMes.filter((p) => p.costo_id === c.id).reduce((s, p) => s + Number(p.monto_clp), 0);
+      const vence = C.vencePagoEnMes(c, S.mes);
+      return `<div class="row tap" data-a="verCosto" data-id="${c.id}">
+        <div class="ico">${c.emergencia ? I.alert : I.receipt}</div>
+        <div class="grow"><b>${esc(c.nombre)}</b><small>${esc(C.PERIODO_TXT[c.periodicidad])}${C.esProvision(c) ? ` · provisión ${clp(C.provisionMensual(c, S.rates))}/mes` : ''}${c.beneficiarios?.length ? ' · solo ' + c.beneficiarios.map(nombre).join(', ') : ''}</small>
+          <div class="chips u-mt4">${c.estado !== 'aprobado' ? estadoChip(c.estado) : pagado ? `<span class="chip ok">Pagado ${clp(pagado)}</span>` : vence ? '<span class="chip warn">Por pagar</span>' : ''}${c.emergencia ? '<span class="chip bad">Emergencia</span>' : ''}</div></div>
+        <div class="end"><b>${C.montoTxt(c.monto, c.moneda)}</b>${c.moneda !== 'CLP' ? `<br><small>≈ ${clp(C.aCLP(c.monto, c.moneda, S.rates))}</small>` : ''}</div></div>`;
+    }).join('')}</section>`).join('') : `<div class="empty">${I.receipt}<p>No hay costos en esta vista.</p></div>`}
+  <button class="fab" data-a="nuevoCosto" aria-label="Nuevo costo">${I.plus}</button>`;
+}
+
+function sheetCosto(c) {
+  const r = c || { periodicidad: 'mensual', moneda: 'CLP', provisionar: true, beneficiarios: [], pagador_habitual: COMUN, mes_inicio: S.mes };
+  const todos = !r.beneficiarios?.length;
+  abrirSheet(`${sheetHead(c ? 'Editar costo' : 'Nuevo costo compartido', c && c.estado === 'aprobado' ? 'Los cambios requieren nueva aprobación' : 'Todos deben aprobarlo')}
+  <form data-form="costo">
+    <input type="hidden" name="id" value="${esc(r.id || '')}">
+    <label class="f">Nombre<input type="text" name="nombre" maxlength="80" required value="${esc(r.nombre || '')}" placeholder="Ej: Seguro de vida"></label>
+    <label class="f">Categoría<select name="categoria">${categorias().map((k) => `<option ${r.categoria === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
+    <div class="inline"><label class="f w30">Moneda${selectMoneda(r.moneda)}</label>
+      <label class="f">Monto<input type="number" name="monto" step="any" min="0" required inputmode="decimal" value="${esc(r.monto ?? '')}"></label></div>
+    <label class="f">¿Cada cuánto se paga?<select name="periodicidad" data-change="periodicidad">${Object.entries(C.PERIODO_TXT).map(([k, v]) => `<option value="${k}" ${r.periodicidad === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <div id="bloque-periodico" class="${['mensual', 'unico'].includes(r.periodicidad) ? 'hide' : ''}">
+      <label class="f">Mes en que vence<select name="mes_vencimiento">${C.MESES.map((m, i) => `<option value="${i + 1}" ${Number(r.mes_vencimiento) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" name="provisionar" ${r.provisionar !== false ? 'checked' : ''}> Ahorrar mes a mes (provisión) para tener el dinero listo al vencimiento</label>
+    </div>
+    <label class="f">¿A quién beneficia?<small>Se reparte solo entre los marcados</small></label>
+    <div class="chips">${activos().map((m) => `<label class="check chip"><input type="checkbox" name="ben" value="${m.id}" ${todos || r.beneficiarios.includes(m.id) ? 'checked' : ''}> ${esc(m.nombre)}</label>`).join('')}</div>
+    <label class="f">¿Quién lo paga habitualmente?<select name="pagador_habitual">${pagadorOpts(r.pagador_habitual)}</select></label>
+    <label class="f">Desde el mes<input type="month" name="mes_inicio" required value="${esc(r.mes_inicio)}"></label>
+    ${c ? '' : `<label class="switch-row"><span><b>Es una emergencia</b><br><small>Salud, reparaciones urgentes… Se aprueba al instante y se avisa a todos.</small></span><span class="switch"><input type="checkbox" name="emergencia"><span></span></span></label>`}
+    <label class="f">Nota o justificación<textarea name="nota" maxlength="500" placeholder="Explica por qué se necesita">${esc(r.nota || '')}</textarea></label>
+    <button class="btn block" type="submit">${I.check} ${c ? 'Guardar y pedir aprobación' : 'Enviar a aprobación'}</button>
+  </form>`);
+}
+function pagadorOpts(sel) {
+  return [COMUN, ...activos().map((m) => m.id)].map((id) => `<option value="${id}" ${sel === id ? 'selected' : ''}>${esc(id === S.yo.id ? nombre(id) + ' (yo)' : nombre(id))}</option>`).join('');
+}
+async function guardarCosto(fd) {
+  const id = fd.get('id');
+  const bens = fd.getAll('ben');
+  const per = fd.get('periodicidad');
+  const emergencia = fd.get('emergencia') === 'on';
+  const plazo = Number(S.db.ajustes.plazo_dias ?? 3);
+  const row = {
+    nombre: fd.get('nombre').trim(), categoria: fd.get('categoria'), periodicidad: per, moneda: fd.get('moneda'),
+    monto: Number(fd.get('monto')), beneficiarios: bens.length === activos().length ? [] : bens,
+    pagador_habitual: fd.get('pagador_habitual'), mes_inicio: fd.get('mes_inicio'),
+    mes_vencimiento: ['mensual', 'unico'].includes(per) ? null : Number(fd.get('mes_vencimiento')),
+    provisionar: fd.get('provisionar') === 'on', nota: String(fd.get('nota') || '').slice(0, 500),
+    vence_aprobacion: new Date(Date.now() + plazo * 86400000).toISOString(),
+  };
+  if (!bens.length) throw new Error('Marca al menos un beneficiario');
+  if (!(row.monto >= 0)) throw new Error('Monto inválido');
+  if (id) {
+    const prev = S.db.costos.find((c) => c.id === id);
+    row.estado = 'pendiente'; row.ronda = (prev.ronda || 1) + 1;
+    await S.store.update('costos', id, row);
+    await log('costo', id, 'Costo modificado: vuelve a aprobación', { antes: { monto: prev.monto, moneda: prev.moneda }, despues: { monto: row.monto, moneda: row.moneda } });
+    notificar('costo_nuevo', `${S.yo.nombre} modificó "${row.nombre}" (${C.montoTxt(row.monto, row.moneda)}). Necesita tu aprobación.`);
+    return;
+  }
+  row.emergencia = emergencia;
+  row.estado = emergencia ? 'aprobado' : 'pendiente';
+  row.creado_por = S.yo.id;
+  row.ronda = 1;
+  const n = await S.store.insert('costos', row);
+  await log('costo', n.id, emergencia ? 'Gasto de emergencia registrado (aprobación inmediata)' : 'Costo enviado a aprobación', { nombre: row.nombre, monto: row.monto, moneda: row.moneda });
+  notificar(emergencia ? 'emergencia' : 'costo_nuevo', `${S.yo.nombre} ${emergencia ? 'registró un gasto de EMERGENCIA' : 'propone un nuevo costo'}: "${row.nombre}" por ${C.montoTxt(row.monto, row.moneda)}. ${row.nota}`);
+}
+
+function sheetVerCosto(id) {
+  const c = S.db.costos.find((x) => x.id === id);
+  if (!c) return;
+  const pagos = S.db.pagos.filter((p) => p.costo_id === id).sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const hist = S.db.historial.filter((h) => h.objeto_tipo === 'costo' && h.objeto_id === id);
+  const fondo = C.fondoProvision(c, S.db.pagos, S.mes, S.rates);
+  abrirSheet(`${sheetHead(c.nombre, `${c.categoria} · ${C.PERIODO_TXT[c.periodicidad]}`)}
+  <section class="card">
+    <div class="grid2"><div class="kpi"><small>Monto</small><b>${C.montoTxt(c.monto, c.moneda)}</b></div>
+      <div class="kpi"><small>${C.esProvision(c) ? 'Provisión mensual' : 'En pesos hoy'}</small><b>${clp(C.esProvision(c) ? C.provisionMensual(c, S.rates) : C.aCLP(c.monto, c.moneda, S.rates))}</b></div></div>
+    ${C.esProvision(c) ? `<p class="u-mt10">Fondo ahorrado a la fecha: <b>${clp(fondo)}</b>. Vence en ${C.MESES[(c.mes_vencimiento || 1) - 1]}.</p>` : ''}
+    <p><small>Beneficiarios: ${c.beneficiarios?.length ? c.beneficiarios.map(nombre).map(esc).join(', ') : 'todos'} · Paga: ${esc(nombre(c.pagador_habitual))}</small></p>
+    <p><small>Vigente desde ${mesLabel(c.mes_inicio)}${c.mes_fin ? ' hasta ' + mesLabel(c.mes_fin) : ''} · ${estadoChip(c.estado)}</small></p>
+    ${c.nota ? `<div class="comment">${esc(c.nota)}</div>` : ''}
+  </section>
+  ${c.estado === 'aprobado' && !mesCerrado(S.mes) ? `<button class="btn block" data-a="registrarPago" data-id="${c.id}">${I.camera} Registrar pago de ${mesLabel(S.mes).toLowerCase()}</button>` : ''}
+  <div class="btn-row">
+    <button class="btn sec" data-a="editarCosto" data-id="${c.id}">${I.edit} Editar</button>
+    ${c.estado === 'aprobado' && !c.mes_fin ? `<button class="btn sec" data-a="darBaja" data-id="${c.id}">Dar de baja</button>` : ''}
+    ${['pendiente', 'en_discusion'].includes(c.estado) && c.creado_por === S.yo.id ? `<button class="btn sec" data-a="archivar" data-t="costos" data-id="${c.id}">Retirar</button>` : ''}
+  </div>
+  <div class="sec-t"><h2>Pagos</h2></div>
+  <section class="card list">${pagos.length ? pagos.slice(0, 24).map((p) => `
+    <div class="row">${av(p.pagado_por, 'sm')}<div class="grow"><span>${mesLabel(p.mes)}</span><small>${fechaTxt(p.fecha)} · ${esc(nombre(p.pagado_por))}${p.nota ? ' · ' + esc(p.nota) : ''}</small></div>
+      <div class="end"><b>${clp(p.monto_clp)}</b>${p.comprobante ? `<br><button class="btn ghost sm" data-a="verArchivo" data-p="${esc(p.comprobante)}">📎 Ver</button>` : ''}${p.creado_por === S.yo.id && !mesCerrado(p.mes) ? `<button class="btn ghost sm" data-a="borrar" data-t="pagos" data-id="${p.id}">Eliminar</button>` : ''}</div></div>`).join('') : '<p class="muted">Sin pagos registrados.</p>'}</section>
+  ${hist.length ? `<details class="card"><summary>Migas de pan (${hist.length})</summary>${hist.map((h) => `<div class="comment"><b>${esc(nombre(h.miembro_id))}</b> · ${fechaHora(h.creado)}<br>${esc(h.accion)}</div>`).join('')}</details>` : ''}`);
+}
+
+function sheetElegirCosto() {
+  const lista = S.db.costos.filter((c) => C.costoActivoEnMes(c, S.mes));
+  abrirSheet(`${sheetHead('¿Qué pagaste?', mesLabel(S.mes))}
+  <section class="card list">${lista.length ? lista.sort((a, b) => a.nombre.localeCompare(b.nombre)).map((c) => `
+    <div class="row tap" data-a="registrarPago" data-id="${c.id}"><div class="ico">${I.receipt}</div><div class="grow"><b>${esc(c.nombre)}</b><small>${esc(c.categoria)}</small></div><div class="end">${C.montoTxt(c.monto, c.moneda)}</div></div>`).join('')
+    : '<p class="muted">No hay costos aprobados vigentes. Crea uno primero.</p>'}</section>
+  <button class="btn sec block" data-a="nuevoCosto">${I.plus} Es un costo nuevo</button>`);
+}
+
+function sheetPago(costoId) {
+  const c = S.db.costos.find((x) => x.id === costoId);
+  if (mesCerrado(S.mes)) return toast('Este mes está cerrado', true);
+  abrirSheet(`${sheetHead('Registrar pago', c.nombre)}
+  <form data-form="pago">
+    <input type="hidden" name="costo_id" value="${c.id}">
+    ${campoArchivo('pago')}
+    <div class="inline"><label class="f w30">Moneda${selectMoneda(c.moneda)}</label>
+      <label class="f">Monto pagado<input type="number" name="monto" step="any" min="0" required inputmode="decimal" value="${esc(c.monto)}"></label></div>
+    <label class="f">Fecha de pago<input type="date" name="fecha" required value="${defaultFecha(S.mes)}"></label>
+    <label class="f">¿Quién pagó?<select name="pagado_por">${pagadorOpts(c.pagador_habitual === COMUN ? COMUN : S.yo.id)}</select></label>
+    <label class="f">Nota<input type="text" name="nota" maxlength="300"></label>
+    ${c.periodicidad !== 'unico' ? `<p class="muted"><small>${I.info} Si el monto cambió y adjuntas el comprobante, el costo se actualiza automáticamente y queda registrado en el historial.</small></p>` : ''}
+    <button class="btn block" type="submit">${I.check} Guardar pago</button>
+  </form>`);
+}
+async function guardarPago(fd) {
+  const c = S.db.costos.find((x) => x.id === fd.get('costo_id'));
+  const fecha = fd.get('fecha');
+  const mes = C.mesDeFecha(fecha);
+  if (mesCerrado(mes)) throw new Error('Ese mes ya está cerrado');
+  const moneda = fd.get('moneda');
+  const monto = Number(fd.get('monto'));
+  const r = moneda === 'CLP' ? { uf: 1, usd: 1 } : await ratesDe(fecha);
+  const t = C.tasa(moneda, r);
+  if (!t) throw new Error('No hay valor de ' + moneda + ' para esa fecha');
+  const comprobante = await subirArchivoForm();
+  const row = { costo_id: c.id, mes, fecha, moneda, monto_original: monto, tasa: t, monto_clp: Math.round(monto * t),
+    pagado_por: fd.get('pagado_por'), comprobante, nota: String(fd.get('nota') || '').slice(0, 300), creado_por: S.yo.id };
+  const n = await S.store.insert('pagos', row);
+  await log('costo', c.id, `Pago registrado: ${clp(row.monto_clp)} por ${nombre(row.pagado_por)}${comprobante ? ' (con comprobante)' : ''}`, { pago: n.id });
+  // monto nuevo + comprobante = se acepta automáticamente (regla del hogar)
+  if (comprobante && c.periodicidad !== 'unico' && moneda === c.moneda && Number(c.monto) !== monto) {
+    await S.store.update('costos', c.id, { monto });
+    await log('costo', c.id, `Monto actualizado automáticamente de ${C.montoTxt(c.monto, c.moneda)} a ${C.montoTxt(monto, moneda)} con comprobante`, { antes: c.monto, despues: monto, comprobante });
+  }
+}
+
+// ---------------------------------------------------------------------
+//  APROBACIONES
+// ---------------------------------------------------------------------
+function vAprobar() {
+  const costos = S.db.costos.filter((c) => ['pendiente', 'en_discusion'].includes(c.estado));
+  const prest = S.db.prestamos.filter((p) => ['pendiente', 'en_discusion'].includes(p.estado));
+  const saldos = tarjetasSolicitudes() + alertasSaldos();
+  if (!costos.length && !prest.length) return saldos || `<div class="empty">${I.check}<p><b>Todo al día.</b><br>No hay solicitudes pendientes.</p></div>`;
+  return `
+  ${saldos}
+  <p class="muted"><small>Los costos nuevos necesitan la aprobación de todos. Si nadie rechaza dentro de ${S.db.ajustes.plazo_dias ?? 3} días, se aprueban solos.</small></p>
+  ${costos.map((c) => tarjetaVoto(c, 'costo')).join('')}
+  ${prest.map((p) => tarjetaVoto(p, 'prestamo')).join('')}`;
+}
+function tarjetasSolicitudes() {
+  return solicitudesPendientes().map((x) => `<section class="card">
+    <div class="row u-pt0"><span class="av c7">${esc(x.nombre[0] || '?')}</span><div class="grow"><b>${esc(x.nombre)} pide acceso</b><small>${esc(x.email)} · ${fechaTxt(x.creado)}</small></div><span class="chip warn">Acceso</span></div>
+    ${x.mensaje ? `<div class="comment">${esc(x.mensaje)}</div>` : ''}
+    <p class="muted"><small>Si la apruebas, podrá ver los ingresos compartidos, costos y balances del hogar, y votará las aprobaciones.</small></p>
+    <div class="btn-row"><button class="btn okb" data-a="aprobarAcceso" data-id="${x.id}">${I.check} Aprobar</button><button class="btn bad" data-a="rechazarAcceso" data-id="${x.id}">${I.x} Rechazar</button></div>
+  </section>`).join('');
+}
+async function resolverAcceso(id, aprobar) {
+  const x = S.db.solicitudes.find((s) => s.id === id);
+  await guardar(async () => {
+    if (aprobar) {
+      const existente = S.db.miembros.find((m) => m.id === id);
+      if (existente) await S.store.update('miembros', id, { activo: true });
+      else {
+        const usados = new Set(S.db.miembros.map((m) => m.color));
+        const color = [0, 1, 2, 3, 4, 5, 6, 7].find((c) => !usados.has(c)) ?? 7;
+        await S.store.insert('miembros', { id, nombre: x.nombre, email: x.email, color, compartir_ingresos: true, compromisos_personales: 0, activo: true, rol: 'miembro' });
+      }
+    }
+    await S.store.update('solicitudes', id, { estado: aprobar ? 'aprobada' : 'rechazada', resuelta_por: S.yo.id, resuelta_en: new Date().toISOString() });
+    await log('acceso', id, `${aprobar ? 'Aprobó' : 'Rechazó'} el acceso de ${x.nombre} (${x.email})`, null);
+    S.store.fn('acceso', { body: { accion: 'resuelta', id } }).catch(() => {});
+  }, aprobar ? `${x.nombre} ya es integrante del hogar` : 'Solicitud rechazada');
+}
+async function cambiarActivo(id, activo) {
+  const m = S.db.miembros.find((x) => x.id === id);
+  await guardar(async () => {
+    await S.store.update('miembros', id, { activo });
+    if (activo) {
+      const sol = S.db.solicitudes.find((s) => s.id === id);
+      if (sol && sol.estado !== 'aprobada') await S.store.update('solicitudes', id, { estado: 'aprobada', resuelta_por: S.yo.id, resuelta_en: new Date().toISOString() });
+    }
+    await log('acceso', id, `${activo ? 'Reactivó' : 'Desactivó'} el acceso de ${m.nombre}`, null);
+  }, activo ? `${m.nombre} reactivado` : `${m.nombre} desactivado`);
+}
+function tarjetaVoto(o, tipo) {
+  const v = C.estadoVotacion(o, tipo, S.db.votos, S.db.miembros);
+  const soyAutor = v.autor === S.yo.id;
+  const yaVote = v.aprueban.has(S.yo.id) || v.rechazan.has(S.yo.id);
+  const titulo = tipo === 'costo' ? o.nombre : `Préstamo para ${nombre(o.solicitante)}`;
+  const monto = tipo === 'costo' ? `${C.montoTxt(o.monto, o.moneda)} · ${C.PERIODO_TXT[o.periodicidad]}` : `${clp(o.monto)} en ${o.cuotas} cuota${o.cuotas > 1 ? 's' : ''}`;
+  return `<section class="card">
+    <div class="row u-pt0">${av(v.autor)}<div class="grow"><b>${esc(titulo)}</b><small>${esc(nombre(v.autor))} · ${fechaTxt(o.creado)} · ${tiempoRestante(o.vence_aprobacion)}</small></div>${estadoChip(o.estado)}</div>
+    <p class="mid">${monto}</p>
+    ${tipo === 'costo' ? `<p><small>${esc(o.categoria)}${o.beneficiarios?.length ? ' · solo para ' + o.beneficiarios.map(nombre).map(esc).join(', ') : ''}</small></p>` : `<p><small>${o.tipo === 'cubrir_aporte' ? 'Para cubrir su aporte del mes' : 'Préstamo libre'} · ${o.via_liquidacion ? 'se entrega vía liquidación mensual' : 'entregado fuera del sistema'}</small></p>
+      <p><small>Reparto entre prestamistas: ${Object.entries(o.reparto || {}).map(([id, f]) => `${esc(nombre(id))} ${pct(f)}`).join(' · ')}</small></p>`}
+    ${(o.nota || o.motivo) ? `<div class="comment">${esc(o.nota || o.motivo)}</div>` : ''}
+    <div class="chips u-my8">${v.otros.map((m) => `<span class="chip ${v.aprueban.has(m.id) ? 'ok' : v.rechazan.has(m.id) ? 'bad' : ''}">${esc(m.nombre)} ${v.aprueban.has(m.id) ? '✓' : v.rechazan.has(m.id) ? '✗' : '…'}</span>`).join('')}</div>
+    ${v.comentarios.map((x) => `<div class="comment"><b>${esc(nombre(x.miembro_id))}</b>: ${esc(x.comentario)}</div>`).join('')}
+    ${!soyAutor && !yaVote ? `<div class="btn-row"><button class="btn okb" data-a="votar" data-tipo="${tipo}" data-id="${o.id}" data-v="aprueba">${I.check} Aprobar</button><button class="btn bad" data-a="votar" data-tipo="${tipo}" data-id="${o.id}" data-v="rechaza">${I.x} Rechazar</button></div>` : ''}
+    ${!soyAutor && yaVote ? `<button class="btn ghost block" data-a="quitarVoto" data-tipo="${tipo}" data-id="${o.id}">Cambiar mi voto</button>` : ''}
+    <div class="btn-row">
+      <button class="btn sec sm" data-a="votar" data-tipo="${tipo}" data-id="${o.id}" data-v="comenta">💬 Comentar</button>
+      ${soyAutor && o.estado === 'en_discusion' ? `<button class="btn sec sm" data-a="reenviar" data-tipo="${tipo}" data-id="${o.id}">Reenviar</button>` : ''}
+      ${soyAutor ? `<button class="btn ghost sm" data-a="archivar" data-t="${tipo === 'costo' ? 'costos' : 'prestamos'}" data-id="${o.id}">Retirar</button>` : ''}
+      ${tipo === 'prestamo' && !soyAutor ? `<button class="btn sec sm" data-a="ajustarPrestamo" data-id="${o.id}">Ajustar condiciones</button>` : ''}
+    </div>
+  </section>`;
+}
+function sheetVoto(tipo, id, voto) {
+  const t = { aprueba: 'Aprobar', rechaza: 'Rechazar', comenta: 'Comentar' }[voto];
+  abrirSheet(`${sheetHead(t)}
+  <form data-form="voto"><input type="hidden" name="tipo" value="${tipo}"><input type="hidden" name="id" value="${id}"><input type="hidden" name="voto" value="${voto}">
+    <label class="f">${voto === 'rechaza' ? 'Cuéntales por qué (obligatorio)' : 'Comentario (opcional)'}<textarea name="comentario" maxlength="500" ${voto !== 'aprueba' ? 'required' : ''}></textarea></label>
+    <button class="btn block ${voto === 'rechaza' ? 'bad' : voto === 'aprueba' ? 'okb' : ''}" type="submit">${t}</button>
+  </form>`);
+}
+async function guardarVoto(fd) {
+  const tipo = fd.get('tipo'); const id = fd.get('id'); const voto = fd.get('voto');
+  const tabla = tipo === 'costo' ? 'costos' : 'prestamos';
+  const obj = S.db[tabla].find((x) => x.id === id);
+  await S.store.insert('votos', { objeto_tipo: tipo, objeto_id: id, miembro_id: S.yo.id, voto, comentario: String(fd.get('comentario') || '').slice(0, 500) || null, ronda: obj.ronda || 1 });
+  const nombreObj = tipo === 'costo' ? obj.nombre : 'préstamo de ' + nombre(obj.solicitante);
+  if (voto === 'comenta') return;
+  await log(tipo, id, voto === 'aprueba' ? 'Aprobó' : 'Rechazó: ' + fd.get('comentario'), null);
+  if (voto === 'rechaza') {
+    await S.store.update(tabla, id, { estado: 'en_discusion' });
+    notificar('rechazo', `${S.yo.nombre} rechazó "${nombreObj}": ${fd.get('comentario')}`);
+    return;
+  }
+  const db = await S.store.loadAll();
+  const o2 = db[tabla].find((x) => x.id === id);
+  const v = C.estadoVotacion(o2, tipo, db.votos, db.miembros);
+  if (v.aprobable && o2.estado === 'pendiente') {
+    await S.store.update(tabla, id, tipo === 'prestamo' ? { estado: 'aprobado', mes_desembolso: C.mesActual() } : { estado: 'aprobado' });
+    await log(tipo, id, 'Aprobado por todos', null);
+  }
+}
+async function quitarVoto(tipo, id) {
+  const tabla = tipo === 'costo' ? 'costos' : 'prestamos';
+  const obj = S.db[tabla].find((x) => x.id === id);
+  const mios = S.db.votos.filter((v) => v.objeto_tipo === tipo && v.objeto_id === id && v.miembro_id === S.yo.id && v.voto !== 'comenta' && (v.ronda || 1) === (obj.ronda || 1));
+  await guardar(async () => {
+    for (const v of mios) await S.store.remove('votos', v.id);
+    if (obj.estado === 'en_discusion' && mios.some((v) => v.voto === 'rechaza')) await S.store.update(tabla, id, { estado: 'pendiente' });
+  }, 'Voto retirado');
+}
+async function reenviar(tipo, id) {
+  const tabla = tipo === 'costo' ? 'costos' : 'prestamos';
+  const obj = S.db[tabla].find((x) => x.id === id);
+  const plazo = Number(S.db.ajustes.plazo_dias ?? 3);
+  await guardar(async () => {
+    await S.store.update(tabla, id, { estado: 'pendiente', ronda: (obj.ronda || 1) + 1, vence_aprobacion: new Date(Date.now() + plazo * 86400000).toISOString() });
+    await log(tipo, id, 'Reenviado a una nueva ronda de aprobación', null);
+    notificar(tipo === 'costo' ? 'costo_nuevo' : 'prestamo', `${S.yo.nombre} reenvió "${obj.nombre || obj.motivo}" para una nueva votación.`);
+  }, 'Reenviado');
+}
+
+// ---------------------------------------------------------------------
+//  BALANCE
+// ---------------------------------------------------------------------
+function vBalance() {
+  const b = balance();
+  const cerrado = b.fuente === 'cierre';
+  const yo = S.yo.id;
+  const parts = [...activos().map((m) => m.id), COMUN];
+  const futuro = S.mes > C.mesActual();
+  return `
+  ${cerrado ? `<div class="alert ok">${I.lock}<span>Mes cerrado el ${fechaTxt(b.cierre.creado)} por ${esc(nombre(b.cierre.cerrado_por))} · ${b.cierre.modo === 'arrastrar' ? 'saldos arrastrados al mes siguiente' : 'liquidado con transferencias'}.</span></div>` : ''}
+  ${(b.avisos || []).some((a) => a.tipo === 'sin_ingresos') ? `<div class="alert warn">${I.alert}<span>No hay ingresos registrados: el reparto se hace en partes iguales hasta que cada uno registre los suyos.</span></div>` : ''}
+  <section class="card">
+    <h2>1. Ingresos del mes</h2>
+    <table class="tbl"><tr><th>Integrante</th><th>Ingreso</th><th>%</th></tr>
+    ${activos().map((m) => `<tr><td>${esc(m.nombre)}</td><td>${puedeVerIngresos(m.id) ? clp(b.ingresos[m.id]) : 'privado'}</td><td>${b.totalIngresos ? pct((b.ingresos[m.id] || 0) / b.totalIngresos) : '–'}</td></tr>`).join('')}
+    <tr><td><b>Total</b></td><td><b>${clp(b.totalIngresos)}</b></td><td></td></tr></table>
+  </section>
+  <section class="card">
+    <h2>2. Costos compartidos: ${clp(b.totalCostos)}</h2>
+    <details><summary>Ver detalle (${b.items.length})</summary><table class="tbl">${b.items.map((it) => `<tr><td>${esc(it.nombre)}${it.beneficiarios?.length ? ' <small>(' + it.beneficiarios.map(nombre).map(esc).join(', ') + ')</small>' : ''}</td><td>${clp(it.monto)}</td></tr>`).join('')}</table></details>
+    ${(b.avisos || []).filter((a) => a.tipo === 'por_pagar').length ? `<p><small class="neg">${(b.avisos || []).filter((a) => a.tipo === 'por_pagar').length} costo(s) aún sin pago registrado: no entran al balance hasta que se registren.</small></p>` : ''}
+  </section>
+  <section class="card">
+    <h2>3. ¿Cuánto le toca a cada uno?</h2>
+    <p><small>${{ proporcional_piso: 'Proporcional al ingreso, con piso de equidad en la capacidad de ahorro', proporcional: 'Proporcional al ingreso', iguales: 'Partes iguales' }[b.regla]}</small></p>
+    <table class="tbl"><tr><th></th><th>Proporcional</th><th>Final</th><th>Libre</th></tr>
+    ${activos().map((m) => `<tr><td>${esc(m.nombre)}</td><td>${clp(b.cuotaProp[m.id])}</td><td><b>${clp(b.cuota[m.id])}</b></td><td>${puedeVerIngresos(m.id) ? clp(b.libre[m.id]) : '–'}</td></tr>`).join('')}</table>
+    ${b.ajustePiso ? `<div class="alert info">${I.info}<span>Se aplicó el <b>piso de equidad</b>: con el reparto proporcional, alguien con más ingresos quedaba con menos dinero libre que otro con menos ingresos, así que se niveló.</span></div>` : ''}
+  </section>
+  <section class="card">
+    <h2>4. Lo que cada uno ya puso</h2>
+    <table class="tbl"><tr><th></th><th>Pagos y aportes</th><th>Otros*</th><th>Resultado</th></tr>
+    ${parts.map((p) => `<tr><td>${esc(nombre(p))}</td><td>${clp(b.credito[p])}</td><td>${clp(b.otros[p])}</td><td class="${b.nets[p] < 0 ? 'neg' : 'pos'}"><b>${b.nets[p] < 0 ? '−' : '+'}${clp(Math.abs(b.nets[p]))}</b></td></tr>`).join('')}</table>
+    <p><small>* Préstamos, cuotas, gastos hechos por otro y saldos arrastrados. Resultado positivo = le deben; negativo = debe.</small></p>
+    ${b.detalleOtros?.length ? `<details><summary>Ver otros movimientos</summary>${b.detalleOtros.map((d) => `<div class="comment">${esc(d.txt || '')}${d.monto ? ' · ' + clp(d.monto) : ''}</div>`).join('')}</details>` : ''}
+  </section>
+  <section class="card">
+    <h2>5. Transferencias para cuadrar</h2>
+    ${cerrado && b.cierre.modo === 'liquidar' ? filasLiquidacion(S.mes, b.transferencias) : b.transferencias.length ? b.transferencias.map((t) => `<div class="transfer">${av(t.de, 'sm')}<span>${esc(nombre(t.de))}</span><span class="arrow">→</span>${av(t.a, 'sm')}<span>${esc(nombre(t.a))}</span><span class="m">${clp(t.monto)}</span></div>`).join('') : '<p class="pos">Todo cuadrado ✓</p>'}
+    <p><small>Transferir a «${esc(nombre(COMUN))}» repone la cuenta común y el fondo de provisiones.</small></p>
+    ${!cerrado && (b.nets[COMUN] || 0) < 0 ? `<div class="alert info">${I.info}<span>La cuenta común tiene más dinero del necesario este mes. Si prefieres no retirarlo, ciérralo con <b>«Arrastrar saldos»</b> y queda como saldo a favor de quienes depositaron de más.</span></div>` : ''}
+  </section>
+  ${!cerrado && !futuro ? `
+    ${(b.nets[yo] || 0) < 0 ? `<button class="btn sec block" data-a="nuevoPrestamo" data-monto="${Math.abs(b.nets[yo])}">${I.hand} No me alcanza: pedir apoyo familiar</button>` : ''}
+    <button class="btn block u-mt10" data-a="cerrarMes">${I.lock} Cerrar ${mesLabel(S.mes).toLowerCase()}</button>` : ''}`;
+}
+const ESTADO_LIQ = { pendiente: '<span class="chip warn">Pendiente</span>', informada: '<span class="chip info">Por confirmar</span>', confirmada: '<span class="chip ok">Pagada ✓</span>' };
+function filasLiquidacion(mes, transfers) {
+  const liqs = S.db.liquidaciones.filter((l) => l.mes === mes);
+  if (!liqs.length) {
+    return transfers.length
+      ? transfers.map((t) => `<div class="transfer">${av(t.de, 'sm')}<span>${esc(nombre(t.de))}</span><span class="arrow">→</span>${av(t.a, 'sm')}<span>${esc(nombre(t.a))}</span><span class="m">${clp(t.monto)}</span></div>`).join('')
+      : '<p class="pos">Todo cuadrado ✓</p>';
+  }
+  return liqs.map((l) => `<div class="transfer liq">
+      <div class="liq-top">${av(l.de, 'sm')}<span>${esc(nombre(l.de))}</span><span class="arrow">→</span>${av(l.a, 'sm')}<span>${esc(nombre(l.a))}</span><span class="m">${clp(l.monto)}</span></div>
+      <div class="liq-bot">${ESTADO_LIQ[l.estado]}
+        ${l.estado === 'informada' && l.informada_en ? `<small>informada ${fechaTxt(l.informada_en)}</small>` : ''}
+        ${l.estado === 'confirmada' && l.confirmada_en ? `<small>confirmada ${fechaTxt(l.confirmada_en)}</small>` : ''}
+        ${l.comprobante ? `<button class="btn ghost sm" data-a="verArchivo" data-p="${esc(l.comprobante)}">📎</button>` : ''}
+        ${l.estado === 'pendiente' && representa(l.de) ? `<button class="btn sm" data-a="informarPago" data-id="${l.id}">Ya transferí</button>` : ''}
+        ${l.estado !== 'confirmada' && representa(l.a) ? `<button class="btn okb sm" data-a="confirmarRecibo" data-id="${l.id}">Confirmar recibido</button>` : ''}
+        ${l.estado === 'informada' && representa(l.a) ? `<button class="btn ghost sm" data-a="noLlego" data-id="${l.id}">No me llegó</button>` : ''}
+      </div></div>`).join('');
+}
+function sheetInformarPago(id) {
+  const l = S.db.liquidaciones.find((x) => x.id === id);
+  S.archivo = null;
+  abrirSheet(`${sheetHead('Informar transferencia', `${nombre(l.de)} → ${nombre(l.a)} · ${clp(l.monto)}`)}
+  <form data-form="informar"><input type="hidden" name="id" value="${l.id}">
+    ${campoArchivo('pago')}
+    <p class="muted"><small>${esc(nombre(l.a))} recibirá un aviso para confirmar que le llegó el dinero.</small></p>
+    <button class="btn block" type="submit">${I.check} Confirmo que transferí ${clp(l.monto)}</button>
+  </form>`);
+}
+async function guardarInformar(fd) {
+  const l = S.db.liquidaciones.find((x) => x.id === fd.get('id'));
+  const comprobante = await subirArchivoForm();
+  await S.store.update('liquidaciones', l.id, { estado: 'informada', comprobante, informada_por: S.yo.id, informada_en: new Date().toISOString() });
+  await log('liquidacion', l.id, `Informó transferencia de ${clp(l.monto)} de ${nombre(l.de)} a ${nombre(l.a)} (${mesLabel(l.mes)})`, null);
+  notificar('recordatorio', `${nombre(l.de)} informó que transfirió ${clp(l.monto)} a ${nombre(l.a)} (liquidación de ${mesLabel(l.mes)}). Confírmalo en la app.`);
+}
+async function cambiarLiquidacion(id, estado) {
+  const l = S.db.liquidaciones.find((x) => x.id === id);
+  await guardar(async () => {
+    const patch = estado === 'confirmada' ? { estado, confirmada_por: S.yo.id, confirmada_en: new Date().toISOString() } : { estado, informada_por: null, informada_en: null };
+    await S.store.update('liquidaciones', id, patch);
+    await log('liquidacion', id, estado === 'confirmada' ? `Confirmó recibir ${clp(l.monto)} de ${nombre(l.de)}` : `Indicó que no recibió ${clp(l.monto)} de ${nombre(l.de)}`, null);
+    if (estado === 'pendiente') notificar('recordatorio', `${S.yo.nombre} indica que aún no le llega la transferencia de ${clp(l.monto)} (liquidación de ${mesLabel(l.mes)}). Revísala.`);
+  }, estado === 'confirmada' ? 'Transferencia confirmada' : 'Marcada como no recibida');
+}
+function sheetCerrarMes() {
+  const b = balance();
+  const pend = (b.avisos || []).filter((a) => a.tipo === 'por_pagar').length;
+  const sinIngreso = activos().filter((m) => !(b.ingresos[m.id] > 0)).map((m) => m.nombre);
+  abrirSheet(`${sheetHead('Cerrar ' + mesLabel(S.mes))}
+  ${pend ? `<div class="alert warn">${I.alert}<span>Hay ${pend} costo(s) sin pago registrado.</span></div>` : ''}
+  ${sinIngreso.length ? `<div class="alert warn">${I.alert}<span>Sin ingresos registrados: ${esc(sinIngreso.join(', '))}.</span></div>` : ''}
+  <p>Al cerrar, el balance queda congelado y ya no se pueden agregar ni modificar movimientos de este mes. <b>No se puede deshacer.</b></p>
+  <form data-form="cierre">
+    <label class="check"><input type="radio" name="modo" value="liquidar" checked> <span><b>Liquidar</b><br><small>Cada uno hace las transferencias sugeridas y las marca como pagadas. Habrá un recordatorio diario por correo hasta que se confirmen.</small></span></label>
+    <label class="check"><input type="radio" name="modo" value="arrastrar"> <span><b>Arrastrar saldos</b><br><small>Las deudas y saldos a favor pasan al mes siguiente como crédito.</small></span></label>
+    <button class="btn block" type="submit">${I.lock} Cerrar mes</button>
+  </form>`);
+}
+async function guardarCierre(fd) {
+  const b = C.calcularMes(S.db, S.mes, S.rates, S.totales[S.mes] || {});
+  const snapshot = {
+    mes: b.mes, ingresos: b.ingresos, totalIngresos: b.totalIngresos, items: b.items, totalCostos: b.totalCostos, regla: b.regla,
+    cuota: b.cuota, cuotaProp: b.cuotaProp, libre: b.libre, ajustePiso: b.ajustePiso, credito: b.credito, otros: b.otros,
+    detalleOtros: b.detalleOtros, nets: b.nets, transferencias: b.transferencias, avisos: [], rates: S.rates,
+  };
+  const modo = fd.get('modo');
+  await S.store.insert('cierres', { mes: S.mes, modo, snapshot, cerrado_por: S.yo.id });
+  if (modo === 'liquidar') {
+    for (const t of b.transferencias) await S.store.insert('liquidaciones', { mes: S.mes, de: t.de, a: t.a, monto: t.monto, estado: 'pendiente' });
+  }
+  await log('cierre', S.mes, `Mes ${mesLabel(S.mes)} cerrado (${modo})`, { transferencias: b.transferencias.length });
+  notificar('cierre', `${S.yo.nombre} cerró ${mesLabel(S.mes)} (${modo === 'liquidar' ? 'liquidar con transferencias' : 'arrastrar saldos'}). ` +
+    b.transferencias.map((t) => `${nombre(t.de)} → ${nombre(t.a)}: ${clp(t.monto)}`).join('; '));
+}
+
+// ---------------------------------------------------------------------
+//  MÁS
+// ---------------------------------------------------------------------
+function vMas() {
+  const items = [
+    ['presupuestos', I.target, 'Presupuestos', 'Topes por área y provisiones anuales'],
+    ['prestamos', I.hand, 'Préstamos', 'Pedir o aprobar apoyo familiar'],
+    ['terceros', I.users, 'Gastos por otro', 'Lo que pagaste por otro integrante'],
+    ['aportes', I.bank, 'Cuenta común', 'Depósitos a la cuenta compartida'],
+    ['cartola', I.file, 'Cartola', 'Cargar y conciliar la cartola'],
+    ['historial', I.clock, 'Historial', 'Registro de todo lo que pasa'],
+    ['config', I.gear, 'Configuración', 'Perfil, reglas, IA, seguridad'],
+  ];
+  return `<div class="menu-grid u-mt8">${items.map(([id, ico, t, d]) => `<button data-a="sub" data-t="${id}">${ico}<b>${t}</b><small class="muted">${d}</small></button>`).join('')}</div>
+  <button class="btn sec block u-mt18" data-a="bloquear">${I.lock} Bloquear ahora</button>
+  <button class="btn ghost block" data-a="salir">Cerrar sesión</button>`;
+}
+
+// ----- Presupuestos -----
+function vPresupuestos() {
+  const b = balance();
+  const g = C.gastoPorCategoria(b);
+  const provs = S.db.costos.filter((c) => C.esProvision(c) && c.estado === 'aprobado');
+  return `
+  <p class="muted"><small>Opcional. Define un tope mensual por área; la app te avisa al llegar al 90%.</small></p>
+  <section class="card list">${S.db.presupuestos.length ? S.db.presupuestos.map((p) => {
+    const x = g[p.categoria] || 0; const r = p.monto_mensual ? x / p.monto_mensual : 0;
+    return `<div class="row tap" data-a="editarPresupuesto" data-id="${p.id}"><div class="grow"><b>${esc(p.categoria)}</b>
+      <div class="bar"><div class="bar-fill ${r > 1 ? 'bad' : r >= 0.9 ? 'warn' : ''}" data-w="${r * 100}"></div></div><small>${clp(x)} de ${clp(p.monto_mensual)}</small></div>
+      <div class="end"><b class="${r > 1 ? 'neg' : ''}">${pct(r)}</b></div></div>`;
+  }).join('') : `<div class="empty">${I.target}<p>Sin presupuestos definidos.</p></div>`}</section>
+  <button class="btn sec block" data-a="editarPresupuesto">${I.plus} Agregar presupuesto</button>
+  <div class="sec-t"><h2>Provisiones de gastos no mensuales</h2></div>
+  <p class="muted"><small>Patentes, seguros anuales, veterinario… se reparten mes a mes para que el dinero esté listo al vencer.</small></p>
+  <section class="card list">${provs.length ? provs.map((c) => `
+    <div class="row tap" data-a="verCosto" data-id="${c.id}"><div class="ico">${I.calendar}</div><div class="grow"><b>${esc(c.nombre)}</b><small>${C.montoTxt(c.monto, c.moneda)} ${C.PERIODO_TXT[c.periodicidad].toLowerCase()} · vence en ${C.MESES[(c.mes_vencimiento || 1) - 1]}</small></div>
+      <div class="end"><b>${clp(C.provisionMensual(c, S.rates))}</b><small>/mes</small><br><small>Fondo ${clp(C.fondoProvision(c, S.db.pagos, S.mes, S.rates))}</small></div></div>`).join('') : '<p class="muted">No hay costos anuales o periódicos con provisión.</p>'}</section>`;
+}
+function sheetPresupuesto(id) {
+  const p = S.db.presupuestos.find((x) => x.id === id) || {};
+  const usadas = S.db.presupuestos.map((x) => x.categoria);
+  abrirSheet(`${sheetHead(id ? 'Editar presupuesto' : 'Nuevo presupuesto')}
+  <form data-form="presupuesto"><input type="hidden" name="id" value="${esc(p.id || '')}">
+    <label class="f">Área<select name="categoria" ${id ? 'disabled' : ''}>${categorias().filter((c) => c === p.categoria || !usadas.includes(c)).map((c) => `<option ${p.categoria === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    <label class="f">Tope mensual (CLP)<input type="number" name="monto" min="0" step="1000" required inputmode="numeric" value="${esc(p.monto_mensual ?? '')}"></label>
+    <button class="btn block" type="submit">Guardar</button>
+    ${id ? `<button class="btn bad block" type="button" data-a="borrar" data-t="presupuestos" data-id="${id}">Eliminar</button>` : ''}
+  </form>`);
+}
+
+// ----- Préstamos -----
+function vPrestamos() {
+  const lista = [...S.db.prestamos].sort((a, b) => String(b.creado).localeCompare(String(a.creado)));
+  return `
+  <p class="muted"><small>Como familia nos apoyamos: si a alguien no le alcanza para su aporte, o necesita dinero para otra cosa, lo pide aquí. Los demás aprueban y definen cómo se reparte el préstamo; las cuotas se descuentan en la liquidación mensual.</small></p>
+  <button class="btn block" data-a="nuevoPrestamo">${I.hand} Solicitar préstamo</button>
+  ${lista.length ? lista.map((p) => {
+    const saldo = C.saldoPrestamo(p, C.mesActual());
+    return `<section class="card"><div class="row u-pt0">${av(p.solicitante)}<div class="grow"><b>${esc(nombre(p.solicitante))} · ${clp(p.monto)}</b><small>${esc(p.motivo)}</small></div>${estadoChip(p.estado)}</div>
+      ${p.estado === 'aprobado' ? `<p>Saldo pendiente: <b>${clp(saldo)}</b> · ${p.cuotas} cuota(s) desde ${mesLabel(C.addMes(p.mes_desembolso, 1))}</p>
+        <details><summary>Calendario de cuotas</summary><table class="tbl"><tr><th>Cuota</th><th>Mes</th><th>Monto</th></tr>${C.cuotasPrestamo(p).map((c) => `<tr><td>${c.n}</td><td>${mesLabel(c.mes)}</td><td>${clp(c.monto)}</td></tr>`).join('')}</table>
+        <p><small>Prestan: ${Object.entries(p.reparto || {}).map(([id, f]) => `${esc(nombre(id))} ${pct(f)}`).join(' · ')}</small></p></details>` : ''}
+    </section>`;
+  }).join('') : `<div class="empty">${I.hand}<p>No hay préstamos.</p></div>`}`;
+}
+function sheetPrestamo(montoSug) {
+  abrirSheet(`${sheetHead('Solicitar préstamo familiar')}
+  <form data-form="prestamo">
+    <label class="f">Tipo<select name="tipo"><option value="cubrir_aporte" ${montoSug ? 'selected' : ''}>Para cubrir mi aporte del mes</option><option value="libre" ${montoSug ? '' : 'selected'}>Préstamo libre (otra necesidad)</option></select></label>
+    <label class="f">Monto (CLP)<input type="number" name="monto" min="1000" step="1000" required inputmode="numeric" value="${esc(montoSug || '')}"></label>
+    <label class="f">Motivo<textarea name="motivo" maxlength="300" required placeholder="Cuéntales para qué lo necesitas"></textarea></label>
+    <label class="f">¿En cuántas cuotas lo devuelves?<input type="number" name="cuotas" min="1" max="36" value="1" required inputmode="numeric"></label>
+    <label class="check"><input type="checkbox" name="via_liquidacion" checked> Recibir el dinero a través de la liquidación de este mes</label>
+    <p class="muted"><small>Por defecto, los demás prestan en proporción a sus ingresos. Ellos pueden ajustar el reparto y las cuotas al aprobar.</small></p>
+    <button class="btn block" type="submit">Enviar solicitud</button>
+  </form>`);
+}
+async function guardarPrestamo(fd) {
+  const plazo = Number(S.db.ajustes.plazo_dias ?? 3);
+  const row = {
+    solicitante: S.yo.id, tipo: fd.get('tipo'), motivo: fd.get('motivo').trim(), monto: Math.round(Number(fd.get('monto'))),
+    cuotas: Math.min(36, Math.max(1, Number(fd.get('cuotas')))), via_liquidacion: fd.get('via_liquidacion') === 'on',
+    reparto: C.repartoPorDefecto(S.yo.id, S.db.miembros, S.totales[S.mes] || {}), estado: 'pendiente', ronda: 1,
+    vence_aprobacion: new Date(Date.now() + plazo * 86400000).toISOString(),
+  };
+  const n = await S.store.insert('prestamos', row);
+  await log('prestamo', n.id, `Solicitud de préstamo por ${clp(row.monto)}`, { cuotas: row.cuotas });
+  notificar('prestamo', `${S.yo.nombre} solicita un préstamo de ${clp(row.monto)} en ${row.cuotas} cuota(s): ${row.motivo}`);
+  S.sub = 'prestamos';
+}
+function sheetAjustarPrestamo(id) {
+  const p = S.db.prestamos.find((x) => x.id === id);
+  abrirSheet(`${sheetHead('Ajustar condiciones', 'Cambiar condiciones reinicia la votación')}
+  <form data-form="ajustePrestamo"><input type="hidden" name="id" value="${p.id}">
+    <label class="f">Cuotas<input type="number" name="cuotas" min="1" max="36" value="${p.cuotas}" required></label>
+    <label class="f">Reparto entre prestamistas (%)</label>
+    ${Object.entries(p.reparto || {}).map(([mid, f]) => `<label class="f">${esc(nombre(mid))}<input type="number" name="r_${mid}" min="0" max="100" step="0.1" value="${Math.round(f * 1000) / 10}" required></label>`).join('')}
+    <button class="btn block" type="submit">Guardar condiciones</button>
+  </form>`);
+}
+async function guardarAjustePrestamo(fd) {
+  const p = S.db.prestamos.find((x) => x.id === fd.get('id'));
+  const rep = {}; let tot = 0;
+  for (const mid of Object.keys(p.reparto || {})) { const v = Number(fd.get('r_' + mid)) || 0; rep[mid] = v; tot += v; }
+  if (Math.abs(tot - 100) > 0.5) throw new Error('El reparto debe sumar 100% (suma ' + C.num(tot, 1) + '%)');
+  for (const k of Object.keys(rep)) rep[k] = rep[k] / tot;
+  await S.store.update('prestamos', p.id, { cuotas: Number(fd.get('cuotas')), reparto: rep, ronda: (p.ronda || 1) + 1, estado: 'pendiente' });
+  await log('prestamo', p.id, 'Condiciones ajustadas: nueva ronda de votación', { cuotas: Number(fd.get('cuotas')), reparto: rep });
+}
+
+// ----- Gastos por otro -----
+function vTerceros() {
+  const lista = S.db.terceros.filter((t) => t.mes === S.mes);
+  return `<p class="muted"><small>¿Pagaste algo por otro integrante? Regístralo y se le carga en el balance del mes.</small></p>
+  <section class="card list">${lista.length ? lista.map((t) => `
+    <div class="row">${av(t.pagador, 'sm')}<span class="arrow">→</span>${av(t.deudor, 'sm')}<div class="grow"><b>${esc(t.descripcion)}</b><small>${esc(nombre(t.pagador))} pagó por ${esc(nombre(t.deudor))} · ${fechaTxt(t.fecha)}</small></div>
+      <div class="end"><b>${clp(t.monto)}</b>${t.comprobante ? `<br><button class="btn ghost sm" data-a="verArchivo" data-p="${esc(t.comprobante)}">📎</button>` : ''}${t.creado_por === S.yo.id && !mesCerrado(t.mes) ? `<br><button class="btn ghost sm" data-a="borrar" data-t="terceros" data-id="${t.id}">Eliminar</button>` : ''}</div></div>`).join('') : `<div class="empty">${I.users}<p>Nada registrado este mes.</p></div>`}</section>
+  ${!mesCerrado(S.mes) ? `<button class="btn block" data-a="nuevoTercero">${I.plus} Pagué algo por otro</button>` : ''}`;
+}
+function sheetTercero() {
+  if (mesCerrado(S.mes)) return toast('Este mes está cerrado', true);
+  abrirSheet(`${sheetHead('Pagué algo por otro')}
+  <form data-form="tercero">
+    ${campoArchivo('pago')}
+    <label class="f">¿Por quién pagaste?<select name="deudor">${activos().filter((m) => m.id !== S.yo.id).map((m) => `<option value="${m.id}">${esc(m.nombre)}</option>`).join('')}</select></label>
+    <label class="f">Monto (CLP)<input type="number" name="monto" min="1" step="1" required inputmode="numeric"></label>
+    <label class="f">¿Qué fue?<input type="text" name="nota" maxlength="200" required placeholder="Ej: Remedios en la farmacia"></label>
+    <label class="f">Fecha<input type="date" name="fecha" required value="${defaultFecha(S.mes)}"></label>
+    <button class="btn block" type="submit">Guardar</button>
+  </form>`);
+}
+async function guardarTercero(fd) {
+  const fecha = fd.get('fecha'); const mes = C.mesDeFecha(fecha);
+  if (mesCerrado(mes)) throw new Error('Ese mes ya está cerrado');
+  const comprobante = await subirArchivoForm();
+  const row = { mes, fecha, pagador: S.yo.id, deudor: fd.get('deudor'), monto: Math.round(Number(fd.get('monto'))), descripcion: fd.get('nota').trim(), comprobante, creado_por: S.yo.id };
+  const n = await S.store.insert('terceros', row);
+  await log('tercero', n.id, `Pagó ${clp(row.monto)} por ${nombre(row.deudor)}: ${row.descripcion}`, null);
+}
+
+// ----- Cuenta común (aportes) -----
+function vAportes() {
+  const lista = S.db.aportes.filter((a) => a.mes === S.mes);
+  const tot = lista.reduce((s, a) => s + Number(a.monto), 0);
+  const admin = S.db.ajustes.admin_cuenta;
+  return `<section class="card"><h2>${esc(nombre(COMUN))}</h2><p><small>Administra: ${esc(admin ? nombre(admin) : 'sin definir')}</small></p><p class="mid">${clp(tot)}</p><small>depositado en ${mesLabel(S.mes).toLowerCase()}</small></section>
+  <section class="card list">${lista.length ? lista.map((a) => `
+    <div class="row">${av(a.miembro_id, 'sm')}<div class="grow"><b>${esc(nombre(a.miembro_id))}</b><small>${fechaTxt(a.fecha)}${Number(a.monto) < 0 ? ' · retiro/reembolso' : ''}</small></div><div class="end"><b class="${Number(a.monto) < 0 ? 'neg' : ''}">${clp(a.monto)}</b>${a.creado_por === S.yo.id && !mesCerrado(a.mes) ? `<br><button class="btn ghost sm" data-a="borrar" data-t="aportes" data-id="${a.id}">Eliminar</button>` : ''}</div></div>`).join('') : `<div class="empty">${I.bank}<p>Sin depósitos este mes.</p></div>`}</section>
+  ${!mesCerrado(S.mes) ? `<button class="btn block" data-a="nuevoAporte">${I.plus} Registrar depósito</button>` : ''}`;
+}
+function sheetAporte() {
+  abrirSheet(`${sheetHead('Depósito a la cuenta común')}
+  <form data-form="aporte">
+    ${campoArchivo('pago')}
+    <label class="f">¿Quién depositó?<select name="miembro_id">${activos().map((m) => `<option value="${m.id}" ${m.id === S.yo.id ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('')}</select></label>
+    <label class="f">Monto (CLP)<small>Usa un número negativo si la cuenta común le devolvió dinero a alguien</small><input type="number" name="monto" step="1" required inputmode="numeric"></label>
+    <label class="f">Fecha<input type="date" name="fecha" required value="${defaultFecha(S.mes)}"></label>
+    <button class="btn block" type="submit">Guardar</button>
+  </form>`);
+}
+async function guardarAporte(fd) {
+  const fecha = fd.get('fecha'); const mes = C.mesDeFecha(fecha);
+  if (mesCerrado(mes)) throw new Error('Ese mes ya está cerrado');
+  const comprobante = await subirArchivoForm();
+  const row = { mes, fecha, miembro_id: fd.get('miembro_id'), monto: Math.round(Number(fd.get('monto'))), comprobante, creado_por: S.yo.id };
+  if (!row.monto) throw new Error('Monto inválido');
+  const n = await S.store.insert('aportes', row);
+  await log('aporte', n.id, `Depósito de ${clp(row.monto)} de ${nombre(row.miembro_id)} a la cuenta común`, null);
+}
+
+// ----- Cartola -----
+function vCartola() {
+  const cart = S.db.cartolas.filter((c) => c.mes === S.mes).sort((a, b) => String(b.creado).localeCompare(String(a.creado)))[0];
+  let html = `<p class="muted"><small>Sube la cartola mensual de la cuenta común (CSV, o PDF/foto leída con IA) para verificar que todo lo registrado calce con el banco.</small></p>
+  <button class="btn block" data-a="nuevaCartola">${I.file} Cargar cartola de ${mesLabel(S.mes).toLowerCase()}</button>`;
+  if (!cart) return html + `<div class="empty">${I.file}<p>Aún no hay cartola para este mes.</p></div>`;
+  const pagos = S.db.pagos.filter((p) => p.mes === S.mes && p.pagado_por === COMUN);
+  const aportes = S.db.aportes.filter((a) => a.mes === S.mes);
+  const conc = C.conciliar(cart.movimientos, pagos, aportes);
+  const ok = conc.filter((m) => m.match).length;
+  const usadosP = new Set(conc.filter((m) => m.match).map((m) => m.match.id));
+  const sinCartola = [...pagos, ...aportes].filter((x) => !usadosP.has(x.id));
+  html += `<section class="card"><div class="grid2"><div class="kpi"><small>Movimientos</small><b>${conc.length}</b></div><div class="kpi"><small>Conciliados</small><b class="${ok === conc.length ? 'pos' : ''}">${ok}</b></div></div>
+    <p><small>Cargada por ${esc(nombre(cart.creado_por))} · ${fechaHora(cart.creado)}</small></p></section>
+  <div class="sec-t"><h2>Movimientos del banco</h2></div>
+  <section class="card list">${conc.map((m) => `<div class="row"><div class="grow"><span>${esc(m.descripcion || '—')}</span><small>${fechaTxt(m.fecha)}${m.match ? ' · ✓ ' + esc(m.match.costo_id ? (S.db.costos.find((c) => c.id === m.match.costo_id)?.nombre || 'pago') : 'depósito de ' + nombre(m.match.miembro_id)) : ''}</small></div>
+    <div class="end"><b class="${m.monto < 0 ? 'neg' : 'pos'}">${clp(m.monto)}</b><br>${m.match ? '<span class="chip ok">Calza</span>' : '<span class="chip warn">Sin registrar</span>'}</div></div>`).join('')}</section>
+  ${sinCartola.length ? `<div class="sec-t"><h2>Registrado pero no aparece en la cartola</h2></div><section class="card list">${sinCartola.map((x) => `<div class="row"><div class="grow"><span>${esc(x.costo_id ? S.db.costos.find((c) => c.id === x.costo_id)?.nombre : 'Depósito de ' + nombre(x.miembro_id))}</span><small>${fechaTxt(x.fecha)}</small></div><div class="end"><b>${clp(x.monto_clp ?? x.monto)}</b></div></div>`).join('')}</section>` : ''}`;
+  return html;
+}
+function sheetCartola() {
+  S.cartolaIA = null;
+  abrirSheet(`${sheetHead('Cargar cartola', mesLabel(S.mes))}
+  <form data-form="cartola">
+    <input type="hidden" name="tipo_ia" value="cartola">
+    <label class="drop" id="drop">${I.file}<b>Archivo CSV, PDF o foto</b><small>CSV se procesa en tu teléfono; PDF/foto se lee con IA</small>
+      <input type="file" name="archivo" accept=".csv,text/csv,image/*,application/pdf" class="hide" data-change="archivo"></label>
+    <div id="ia-zona" class="hide"><button type="button" class="btn sec block" data-a="leerIA">${I.sparkle} Leer con IA</button></div>
+    <button class="btn block" type="submit">Procesar y guardar</button>
+  </form>`);
+}
+async function guardarCartola() {
+  if (!S.archivo) throw new Error('Adjunta la cartola');
+  let movs;
+  if (S.archivo.ext === 'csv') movs = C.parseCSV(await S.archivo.blob.text());
+  else if (S.cartolaIA) movs = S.cartolaIA.map((m) => ({ fecha: C.parseFechaCL(m.fecha), descripcion: String(m.descripcion || '').slice(0, 120), monto: Math.round(Number(m.monto)) })).filter((m) => m.fecha && Number.isFinite(m.monto));
+  else throw new Error('Para PDF o foto, primero toca "Leer con IA"');
+  if (!movs.length) throw new Error('No se encontraron movimientos en el archivo');
+  const archivo = await subirArchivoForm();
+  await S.store.insert('cartolas', { mes: S.mes, archivo, movimientos: movs.slice(0, 1000), creado_por: S.yo.id });
+  await log('cartola', S.mes, `Cartola cargada con ${movs.length} movimientos`, null);
+}
+
+// ----- Historial -----
+function vHistorial() {
+  return `<section class="card list">${S.db.historial.length ? S.db.historial.map((h) => `
+    <div class="row">${av(h.miembro_id, 'sm')}<div class="grow"><span>${esc(h.accion)}</span><small>${esc(nombre(h.miembro_id))} · ${fechaHora(h.creado)}</small></div></div>`).join('') : '<p class="muted">Sin registros.</p>'}</section>
+  <p class="muted"><small>Este registro no se puede editar ni borrar: es la trazabilidad del hogar.</small></p>`;
+}
+
+// ----- Integrantes (solo administrador) -----
+function seccionIntegrantes() {
+  if (!esAdmin()) return '';
+  const otrasSol = S.db.solicitudes.filter((x) => x.estado === 'rechazada');
+  return `<div class="sec-t"><h2>Integrantes y accesos</h2><span class="chip pri">Administrador</span></div>
+  <section class="card list">${S.db.miembros.map((m) => `
+    <div class="row">${av(m.id)}<div class="grow"><b>${esc(m.nombre)}${m.id === S.yo.id ? ' (tú)' : ''}</b><small>${esc(m.email)}</small>
+      <div class="chips u-mt4">${m.rol === 'admin' ? '<span class="chip pri">Admin</span>' : ''}${m.activo === false ? '<span class="chip bad">Desactivado</span>' : '<span class="chip ok">Activo</span>'}</div></div>
+      <div class="end">${m.id !== S.yo.id ? (m.activo === false
+        ? `<button class="btn sec sm" data-a="activarMiembro" data-id="${m.id}">Reactivar</button>`
+        : `<button class="btn ghost sm" data-a="desactivarMiembro" data-id="${m.id}">Desactivar</button>`) : ''}</div></div>`).join('')}
+  </section>
+  ${solicitudesPendientes().length ? `<div class="alert warn tap" data-a="tab" data-t="aprobar">${I.users}<span>Hay ${solicitudesPendientes().length} solicitud(es) de acceso pendientes en la pestaña Aprobar.</span></div>` : ''}
+  ${otrasSol.length ? `<details class="card"><summary>Solicitudes rechazadas (${otrasSol.length})</summary>${otrasSol.map((x) => `<div class="row"><div class="grow"><b>${esc(x.nombre)}</b><small>${esc(x.email)} · ${fechaTxt(x.resuelta_en)}</small></div><button class="btn sec sm" data-a="aprobarAcceso" data-id="${x.id}">Aprobar</button></div>`).join('')}</details>` : ''}
+  <p class="muted"><small>Comparte el enlace de la app con quien quieras sumar: crea su cuenta con "Solicitar acceso" y tú la apruebas aquí. Desactivar a alguien le quita el acceso, pero conserva su historial.</small></p>`;
+}
+
+// ----- Configuración -----
+function vConfig() {
+  const a = S.db.ajustes; const yo = S.yo;
+  return `
+  ${seccionIntegrantes()}
+  <div class="sec-t"><h2>Mi perfil</h2></div>
+  <form class="card" data-form="perfil">
+    <label class="f">Nombre<input type="text" name="nombre" maxlength="60" required value="${esc(yo.nombre)}"></label>
+    <label class="switch-row"><span><b>Mostrar mis ingresos a la familia</b><br><small>Si lo apagas, los demás solo verán tu porcentaje.</small></span><span class="switch"><input type="checkbox" name="compartir" ${yo.compartir_ingresos !== false ? 'checked' : ''}><span></span></span></label>
+    <label class="f">Compromisos personales fijos (CLP/mes)<small>Gastos propios ineludibles (ej. crédito personal). Se usan solo para calcular el piso de equidad.</small><input type="number" name="compromisos" min="0" step="1000" inputmode="numeric" value="${esc(yo.compromisos_personales || 0)}"></label>
+    <button class="btn block" type="submit">Guardar perfil</button>
+  </form>
+  <div class="sec-t"><h2>Seguridad</h2></div>
+  <section class="card">
+    <div class="switch-row"><span><b>PIN en este dispositivo</b><br><small>${Sec.tienePin(yo.id) ? 'Activado' : 'Desactivado'}</small></span>${Sec.tienePin(yo.id) ? '<button class="btn sec sm" data-a="quitarPin">Quitar</button>' : '<button class="btn sec sm" data-a="ponerPin">Activar</button>'}</div>
+    <form data-form="autobloqueo" class="switch-row"><span><b>Bloqueo automático</b><br><small>Minutos sin uso</small></span><select name="min" data-change="autobloqueo">${[2, 5, 10, 30].map((m) => `<option ${Sec.minutosBloqueo() === m ? 'selected' : ''}>${m}</option>`).join('')}</select></form>
+    ${S.store.modo === 'supabase' ? '<button class="btn sec block" data-a="cambiarClave">Cambiar contraseña</button>' : ''}
+  </section>
+  <div class="sec-t"><h2>Reglas del hogar</h2></div>
+  <form class="card" data-form="reglas">
+    <label class="f">Regla de reparto<select name="regla">
+      <option value="proporcional_piso" ${a.regla === 'proporcional_piso' || !a.regla ? 'selected' : ''}>Proporcional al ingreso + piso de equidad</option>
+      <option value="proporcional" ${a.regla === 'proporcional' ? 'selected' : ''}>Proporcional al ingreso</option>
+      <option value="iguales" ${a.regla === 'iguales' ? 'selected' : ''}>Partes iguales</option></select></label>
+    <label class="check"><input type="checkbox" name="compromisos" ${a.considerar_compromisos !== false ? 'checked' : ''}> Considerar compromisos personales en el piso de equidad</label>
+    <label class="f">Días para aprobación tácita<small>Si nadie rechaza en este plazo, el costo se aprueba solo</small><input type="number" name="plazo" min="1" max="30" value="${esc(a.plazo_dias ?? 3)}"></label>
+    <label class="f">Nombre de la cuenta común<input type="text" name="nombre_cuenta" maxlength="60" value="${esc(a.nombre_cuenta || 'Cuenta común')}"></label>
+    <label class="f">Administra la cuenta común<select name="admin">${activos().map((m) => `<option value="${m.id}" ${a.admin_cuenta === m.id ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('')}</select></label>
+    <label class="f">Categorías de costos<small>Una por línea</small><textarea name="categorias" rows="6">${esc(categorias().join('\n'))}</textarea></label>
+    <label class="switch-row"><span><b>Avisos por correo</b><br><small>Aprobaciones, emergencias, préstamos y cierres</small></span><span class="switch"><input type="checkbox" name="notificar" ${a.notificar !== false ? 'checked' : ''}><span></span></span></label>
+    <label class="switch-row"><span><b>Recordatorios automáticos</b><br><small>Ingresos: días 25 y último del mes. Saldos pendientes: todos los días hasta que se paguen.</small></span><span class="switch"><input type="checkbox" name="recordatorios" ${a.recordatorios !== false ? 'checked' : ''}><span></span></span></label>
+    <button class="btn block" type="submit">Guardar reglas</button>
+  </form>
+  <div class="sec-t"><h2>Inteligencia artificial</h2></div>
+  <form class="card" data-form="ia">
+    <label class="f">Proveedor preferido<select name="proveedor"><option value="claude" ${a.proveedor !== 'openai' ? 'selected' : ''}>Claude (Anthropic)</option><option value="openai" ${a.proveedor === 'openai' ? 'selected' : ''}>ChatGPT (OpenAI)</option></select></label>
+    <label class="f">Modelo (opcional)<small>Vacío = el configurado en Netlify</small><input type="text" name="modelo" maxlength="60" pattern="[a-zA-Z0-9.\\-_:]*" value="${esc(a.modelo || '')}" placeholder="ej: claude-haiku-5-5"></label>
+    <div class="alert info">${I.shield}<span>Por seguridad, la API key <b>no se escribe en la app</b>: se guarda como variable de entorno en Netlify (ANTHROPIC_API_KEY u OPENAI_API_KEY). Así ningún malware del navegador puede robarla.</span></div>
+    <button class="btn block" type="submit">Guardar</button>
+  </form>
+  <div class="sec-t"><h2>Datos</h2></div>
+  <section class="card">
+    <p><small>Modo: <b>${S.store.modo === 'demo' ? 'Demo (este navegador)' : 'Supabase (nube)'}</b></small></p>
+    <button class="btn sec block" data-a="exportar">Descargar respaldo (JSON)</button>
+    ${S.store.modo === 'demo' ? '<button class="btn ghost block" data-a="resetDemo">Reiniciar datos de ejemplo</button>' : ''}
+  </section>`;
+}
+
+// ---------------------------------------------------------------------
+//  Acciones (delegación de eventos)
+// ---------------------------------------------------------------------
+const A = {
+  cerrarSheet, salir, bloquear: () => vistaBloqueoSiPin(),
+  tab: (el) => { S.tab = el.dataset.t === 'mas' ? (S.tab === 'mas' && !S.sub ? 'inicio' : 'mas') : el.dataset.t; S.sub = null; render(); scrollTo(0, 0); },
+  sub: (el) => { S.sub = el.dataset.t; render(); scrollTo(0, 0); },
+  volver: () => { S.sub = null; render(); },
+  mes: async (el) => { S.mes = C.addMes(S.mes, Number(el.dataset.d)); if (!S.totales[S.mes]) await cargarTotales(S.mes).catch(() => {}); render(); },
+  elegirPerfil: (el) => vistaLogin(el.dataset.email),
+  irRegistro: () => vistaLogin('', 'registro'),
+  irLogin: () => vistaLogin(),
+  revisarAcceso: () => entrar(),
+  aprobarAcceso: (el) => resolverAcceso(el.dataset.id, true),
+  rechazarAcceso: (el) => { if (confirmar(el)) resolverAcceso(el.dataset.id, false); },
+  desactivarMiembro: (el) => { if (confirmar(el)) cambiarActivo(el.dataset.id, false); },
+  activarMiembro: (el) => cambiarActivo(el.dataset.id, true),
+  olvideClave: async () => {
+    const email = $('form[data-form=login] [name=email]').value;
+    if (!email) return toast('Escribe tu correo primero', true);
+    try { await S.store.resetPassword(email); toast('Te enviamos un correo para restablecer tu contraseña'); } catch (e) { toast(e.message, true); }
+  },
+  pinKey: (el) => pinKey(el.dataset.k),
+  ponerPin: sheetOfrecerPin,
+  quitarPin: () => { Sec.quitarPin(S.yo.id); toast('PIN eliminado'); render(); },
+  cambiarClave: () => sheetNuevaClave(false),
+  nuevoIngreso: () => { if (mesCerrado(S.mes)) return toast('Este mes está cerrado', true); S.archivo = null; S.iaUltimo = null; sheetIngreso(); },
+  verIngreso: (el) => {
+    const i = S.db.ingresos.find((x) => x.id === el.dataset.id);
+    if (mesCerrado(i.mes)) return i.comprobante ? verArchivo(i.comprobante) : toast('Mes cerrado');
+    sheetIngreso(i);
+    if (i.comprobante) $('#sheet form').insertAdjacentHTML('beforeend', `<button type="button" class="btn ghost block" data-a="verArchivo" data-p="${esc(i.comprobante)}">📎 Ver comprobante</button>`);
+  },
+  leerIA, verArchivo: (el) => verArchivo(el.dataset.p),
+  nuevoCosto: () => sheetCosto(),
+  editarCosto: (el) => sheetCosto(S.db.costos.find((c) => c.id === el.dataset.id)),
+  verCosto: (el) => sheetVerCosto(el.dataset.id),
+  filtroCostos: (el) => { S.filtroCostos = el.dataset.f; render(); },
+  elegirCostoPago: () => sheetElegirCosto(),
+  registrarPago: (el) => { S.archivo = null; sheetPago(el.dataset.id); },
+  darBaja: (el) => {
+    const c = S.db.costos.find((x) => x.id === el.dataset.id);
+    guardar(async () => {
+      await S.store.update('costos', c.id, { mes_fin: S.mes });
+      await log('costo', c.id, `Dado de baja desde ${mesLabel(C.addMes(S.mes, 1))}`, null);
+    }, `${c.nombre} termina en ${mesLabel(S.mes)}`);
+  },
+  archivar: (el) => guardar(async () => {
+    await S.store.update(el.dataset.t, el.dataset.id, { estado: 'archivado' });
+    await log(el.dataset.t === 'costos' ? 'costo' : 'prestamo', el.dataset.id, 'Solicitud retirada por su autor', null);
+  }, 'Solicitud retirada'),
+  borrar: (el) => {
+    if (!confirmar(el)) return;
+    guardar(async () => { await S.store.remove(el.dataset.t, el.dataset.id); await log(el.dataset.t, el.dataset.id, 'Registro eliminado', null); }, 'Eliminado');
+  },
+  votar: (el) => sheetVoto(el.dataset.tipo, el.dataset.id, el.dataset.v),
+  quitarVoto: (el) => quitarVoto(el.dataset.tipo, el.dataset.id),
+  reenviar: (el) => reenviar(el.dataset.tipo, el.dataset.id),
+  ajustarPrestamo: (el) => sheetAjustarPrestamo(el.dataset.id),
+  cerrarMes: sheetCerrarMes,
+  informarPago: (el) => sheetInformarPago(el.dataset.id),
+  confirmarRecibo: (el) => cambiarLiquidacion(el.dataset.id, 'confirmada'),
+  noLlego: (el) => cambiarLiquidacion(el.dataset.id, 'pendiente'),
+  irMes: async (el) => { S.mes = el.dataset.m; S.tab = 'balance'; S.sub = null; if (!S.totales[S.mes]) await cargarTotales(S.mes).catch(() => {}); render(); scrollTo(0, 0); },
+  nuevoPrestamo: (el) => sheetPrestamo(el.dataset.monto ? Number(el.dataset.monto) : null),
+  nuevoTercero: () => { S.archivo = null; sheetTercero(); },
+  nuevoAporte: () => { S.archivo = null; sheetAporte(); },
+  nuevaCartola: () => { S.archivo = null; sheetCartola(); },
+  editarPresupuesto: (el) => sheetPresupuesto(el.dataset.id),
+  exportar: () => {
+    const blob = new Blob([JSON.stringify({ exportado: new Date().toISOString(), ...S.db }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `finanzas-hogar-${C.hoyISO()}.json`; a.click();
+  },
+  resetDemo: async () => { S.store.reset(); await salir(); location.reload(); },
+};
+// Confirmación en dos toques (evita diálogos bloqueantes del navegador)
+function confirmar(el) {
+  if (el.dataset.ok === '1') return true;
+  el.dataset.ok = '1'; const t = el.textContent; el.textContent = '¿Seguro? Toca otra vez';
+  setTimeout(() => { el.dataset.ok = ''; el.textContent = t; }, 3000);
+  return false;
+}
+function vistaBloqueoSiPin() {
+  if (!Sec.tienePin(S.yo.id)) return toast('Primero activa un PIN en Configuración', true);
+  Sec.detenerAutobloqueo(); vistaBloqueo();
+}
+
+const FORMS = {
+  login: (fd) => onLogin(fd),
+  registro: (fd) => onRegistro(fd),
+  pin: (fd) => {
+    const p = fd.get('pin'); if (!/^\d{4}$/.test(p) || p !== fd.get('pin2')) return toast('Los PIN no coinciden o no tienen 4 dígitos', true);
+    if (/^(\d)\1{3}$/.test(p) || ['1234', '4321', '0123'].includes(p)) return toast('Ese PIN es muy fácil de adivinar', true);
+    Sec.crearPin(S.yo.id, p).then(() => { cerrarSheet(); toast('PIN activado'); render(); });
+  },
+  clave: (fd) => {
+    if (fd.get('p1') !== fd.get('p2')) return toast('Las contraseñas no coinciden', true);
+    S.store.updatePassword(fd.get('p1')).then(() => { cerrarSheet(); toast('Contraseña actualizada'); }).catch((e) => toast(e.message, true));
+  },
+  ingreso: (fd) => guardar(() => guardarIngreso(fd), 'Ingreso guardado'),
+  costo: (fd) => guardar(() => guardarCosto(fd), fd.get('emergencia') === 'on' ? 'Emergencia registrada y aprobada' : 'Enviado a aprobación'),
+  pago: (fd) => guardar(() => guardarPago(fd), 'Pago registrado'),
+  voto: (fd) => guardar(() => guardarVoto(fd), 'Listo'),
+  cierre: (fd) => guardar(() => guardarCierre(fd), 'Mes cerrado'),
+  informar: (fd) => guardar(() => guardarInformar(fd), 'Transferencia informada'),
+  prestamo: (fd) => guardar(() => guardarPrestamo(fd), 'Solicitud enviada'),
+  ajustePrestamo: (fd) => guardar(() => guardarAjustePrestamo(fd), 'Condiciones actualizadas'),
+  tercero: (fd) => guardar(() => guardarTercero(fd), 'Registrado'),
+  aporte: (fd) => guardar(() => guardarAporte(fd), 'Depósito registrado'),
+  cartola: () => guardar(() => guardarCartola(), 'Cartola procesada'),
+  presupuesto: (fd) => guardar(async () => {
+    const id = fd.get('id'); const monto = Math.round(Number(fd.get('monto')));
+    if (id) await S.store.update('presupuestos', id, { monto_mensual: monto });
+    else await S.store.insert('presupuestos', { categoria: fd.get('categoria'), monto_mensual: monto, creado_por: S.yo.id });
+    await log('presupuesto', id, `Presupuesto ${fd.get('categoria') || ''}: ${clp(monto)}`, null);
+  }, 'Presupuesto guardado'),
+  perfil: (fd) => guardar(async () => {
+    await S.store.update('miembros', S.yo.id, { nombre: fd.get('nombre').trim(), compartir_ingresos: fd.get('compartir') === 'on', compromisos_personales: Math.max(0, Math.round(Number(fd.get('compromisos')) || 0)) });
+    await log('miembro', S.yo.id, 'Perfil actualizado', null);
+  }, 'Perfil guardado'),
+  reglas: (fd) => guardar(async () => {
+    const cats = String(fd.get('categorias')).split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 40);
+    const data = { ...S.db.ajustes, regla: fd.get('regla'), considerar_compromisos: fd.get('compromisos') === 'on',
+      plazo_dias: Math.min(30, Math.max(1, Number(fd.get('plazo')) || 3)), nombre_cuenta: fd.get('nombre_cuenta').trim(),
+      admin_cuenta: fd.get('admin'), categorias: cats, notificar: fd.get('notificar') === 'on', recordatorios: fd.get('recordatorios') === 'on' };
+    await S.store.saveAjustes(data);
+    await log('ajustes', null, 'Reglas del hogar actualizadas', { regla: data.regla, plazo: data.plazo_dias });
+  }, 'Reglas guardadas'),
+  ia: (fd) => guardar(async () => {
+    await S.store.saveAjustes({ ...S.db.ajustes, proveedor: fd.get('proveedor'), modelo: fd.get('modelo').trim() });
+    await log('ajustes', null, `Proveedor de IA: ${fd.get('proveedor')}`, null);
+  }, 'Configuración de IA guardada'),
+};
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a]');
+  if (!el || !A[el.dataset.a]) return;
+  if (el.tagName === 'A') e.preventDefault();
+  A[el.dataset.a](el, e);
+});
+document.addEventListener('submit', (e) => {
+  const f = e.target.closest('form[data-form]');
+  if (!f || !FORMS[f.dataset.form]) return;
+  e.preventDefault();
+  FORMS[f.dataset.form](new FormData(f));
+});
+document.addEventListener('change', (e) => {
+  const k = e.target.dataset?.change;
+  if (k === 'archivo') onArchivo(e.target);
+  if (k === 'periodicidad') $('#bloque-periodico')?.classList.toggle('hide', ['mensual', 'unico'].includes(e.target.value));
+  if (k === 'autobloqueo') { Sec.setMinutosBloqueo(Number(e.target.value)); Sec.iniciarAutobloqueo(S.yo.id, () => vistaBloqueo()); toast('Bloqueo automático actualizado'); }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheet-wrap').hidden) cerrarSheet(); });
+window.addEventListener('unhandledrejection', (e) => { toast(e.reason?.message || 'Error inesperado', true); });
+
+boot();
