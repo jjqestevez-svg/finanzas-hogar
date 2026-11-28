@@ -5,6 +5,11 @@
 [functions]
   node_bundler = "esbuild"
 
+# config.js lleva a propósito la URL y la publishable key de Supabase (son públicas).
+# El escáner de secretos de Netlify no debe bloquear el deploy por eso.
+[build.environment]
+  SECRETS_SCAN_OMIT_KEYS = "SUPABASE_URL,SUPABASE_ANON_KEY"
+
 # ---------- Capas de seguridad (cabeceras HTTP) ----------
 [[headers]]
   for = "/*"
