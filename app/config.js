@@ -9,5 +9,5 @@
 window.FH_CONFIG = Object.freeze({
   SUPABASE_URL: 'https://nzyplpuasrmsbjqoubwn.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_p5au-C2gYvSZfaV_Myg-8Q_2-e1BbcP',
-  NOMBRE_HOGAR: 'Familia Quintana',
+  NOMBRE_HOGAR: 'Quintana Estévez',
 });

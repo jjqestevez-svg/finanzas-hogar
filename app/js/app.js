@@ -188,7 +188,7 @@ function vistaLogin(emailPref = '', modo = 'login') {
   <div class="auth">
     ${N.nugget('hola', { tam: 'xl', anim: 'flotar', globo: '¡Miau! Bienvenido a NuggetApp 🐾' })}
     <h1 class="marca">Nugget<b>App</b></h1>
-    <p class="sub">Las finanzas de la ${esc(CFG.NOMBRE_HOGAR || 'familia')}</p>
+    <p class="sub">Las finanzas de la familia ${esc(CFG.NOMBRE_HOGAR || '')}</p>
     ${perfiles.length ? `<div class="perfiles">${perfiles.map((p) => `
       <button type="button" class="perfil ${p.email === sel ? 'sel' : ''}" data-a="elegirPerfil" data-email="${esc(p.email)}">
         <span class="av lg c${Number(p.color) || 0}">${esc((p.nombre || '?')[0])}</span><b>${esc(p.nombre)}</b><small>${esc(p.email)}</small>
@@ -1036,7 +1036,7 @@ function vMas() {
     ['config', I.gear, 'Configuración', 'Perfil, reglas, IA, seguridad'],
   ];
   return `<div class="menu-grid u-mt8">${items.map(([id, ico, t, d]) => `<button data-a="sub" data-t="${id}">${ico}<b>${t}</b><small class="muted">${d}</small></button>`).join('')}</div>
-  <section class="card firma u-mt18">${N.nugget('sol', { tam: 'md', anim: 'respirar' })}<div><b class="marca">Nugget<b>App</b></b><p class="muted"><small>Hecha con cariño (y pelos naranjos) para la ${esc(CFG.NOMBRE_HOGAR || 'familia')} 🧡</small></p></div></section>
+  <section class="card firma u-mt18">${N.nugget('sol', { tam: 'md', anim: 'respirar' })}<div><b class="marca">Nugget<b>App</b></b><p class="muted"><small>Hecha con cariño (y pelos naranjos) para la familia ${esc(CFG.NOMBRE_HOGAR || '')} 🧡</small></p></div></section>
   <button class="btn sec block u-mt18" data-a="bloquear">${I.lock} Bloquear ahora</button>
   <button class="btn ghost block" data-a="salir">Cerrar sesión</button>`;
 }

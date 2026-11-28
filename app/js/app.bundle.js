@@ -1402,7 +1402,7 @@
   <div class="auth">
     ${nugget("hola", { tam: "xl", anim: "flotar", globo: "\xA1Miau! Bienvenido a NuggetApp \u{1F43E}" })}
     <h1 class="marca">Nugget<b>App</b></h1>
-    <p class="sub">Las finanzas de la ${esc2(CFG.NOMBRE_HOGAR || "familia")}</p>
+    <p class="sub">Las finanzas de la familia ${esc2(CFG.NOMBRE_HOGAR || "")}</p>
     ${perfiles2.length ? `<div class="perfiles">${perfiles2.map((p) => `
       <button type="button" class="perfil ${p.email === sel ? "sel" : ""}" data-a="elegirPerfil" data-email="${esc2(p.email)}">
         <span class="av lg c${Number(p.color) || 0}">${esc2((p.nombre || "?")[0])}</span><b>${esc2(p.nombre)}</b><small>${esc2(p.email)}</small>
@@ -2299,7 +2299,7 @@
       ["config", I.gear, "Configuraci\xF3n", "Perfil, reglas, IA, seguridad"]
     ];
     return `<div class="menu-grid u-mt8">${items.map(([id, ico, t, d]) => `<button data-a="sub" data-t="${id}">${ico}<b>${t}</b><small class="muted">${d}</small></button>`).join("")}</div>
-  <section class="card firma u-mt18">${nugget("sol", { tam: "md", anim: "respirar" })}<div><b class="marca">Nugget<b>App</b></b><p class="muted"><small>Hecha con cari\xF1o (y pelos naranjos) para la ${esc2(CFG.NOMBRE_HOGAR || "familia")} \u{1F9E1}</small></p></div></section>
+  <section class="card firma u-mt18">${nugget("sol", { tam: "md", anim: "respirar" })}<div><b class="marca">Nugget<b>App</b></b><p class="muted"><small>Hecha con cari\xF1o (y pelos naranjos) para la familia ${esc2(CFG.NOMBRE_HOGAR || "")} \u{1F9E1}</small></p></div></section>
   <button class="btn sec block u-mt18" data-a="bloquear">${I.lock} Bloquear ahora</button>
   <button class="btn ghost block" data-a="salir">Cerrar sesi\xF3n</button>`;
   }
