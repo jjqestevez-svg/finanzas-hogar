@@ -5,6 +5,7 @@ import * as C from './core.js';
 import { SupabaseStore, DemoStore, DEMO_PASS } from './data.js';
 import { I } from './icons.js';
 import * as Sec from './security.js';
+import * as N from './nugget.js';
 
 const { esc, clp, pct, mesLabel, COMUN } = C;
 const CFG = window.FH_CONFIG || {};
@@ -20,7 +21,7 @@ const S = {
 // ---------------------------------------------------------------------
 function toast(msg, bad = false) {
   const t = $('#toast');
-  t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false;
+  t.textContent = (bad ? '' : '🐾 ') + msg; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false;
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.hidden = true; }, bad ? 5000 : 2800);
 }
 function aplicarAnchos(root = document) {
@@ -141,7 +142,7 @@ async function boot() {
 }
 
 async function entrar() {
-  $('#app').innerHTML = '<div class="boot"><div class="logo-big">FH</div><p>Cargando tus datos…</p></div>';
+  $('#app').innerHTML = `<div class="boot">${N.gatitoAnimado()}</div>`;
   try {
     await recargar();
   } catch (e) {
@@ -185,9 +186,9 @@ function vistaLogin(emailPref = '', modo = 'login') {
   $('#app').innerHTML = `
   ${demo ? '<div class="demo-banner">MODO DEMO · datos de ejemplo guardados solo en este navegador</div>' : ''}
   <div class="auth">
-    <div class="logo-big">FH</div>
-    <h1>Finanzas Hogar</h1>
-    <p class="sub">${esc(CFG.NOMBRE_HOGAR || 'Hogar')}</p>
+    ${N.nugget('hola', { tam: 'xl', anim: 'flotar', globo: '¡Miau! Bienvenido a NuggetApp 🐾' })}
+    <h1 class="marca">Nugget<b>App</b></h1>
+    <p class="sub">Las finanzas de la ${esc(CFG.NOMBRE_HOGAR || 'familia')}</p>
     ${perfiles.length ? `<div class="perfiles">${perfiles.map((p) => `
       <button type="button" class="perfil ${p.email === sel ? 'sel' : ''}" data-a="elegirPerfil" data-email="${esc(p.email)}">
         <span class="av lg c${Number(p.color) || 0}">${esc((p.nombre || '?')[0])}</span><b>${esc(p.nombre)}</b><small>${esc(p.email)}</small>
@@ -209,7 +210,7 @@ function vistaRegistro() {
   $('#app').innerHTML = `
   ${S.store.modo === 'demo' ? '<div class="demo-banner">MODO DEMO · datos de ejemplo guardados solo en este navegador</div>' : ''}
   <div class="auth">
-    <div class="logo-big">FH</div>
+    ${N.nugget('curioso', { tam: 'lg', anim: 'ladeo', globo: '¿Y tú quién eres? 👀' })}
     <h1>Solicitar acceso</h1>
     <p class="sub">Crea tu cuenta. El administrador del hogar debe aprobarla antes de que puedas ver los datos.</p>
     <form data-form="registro" class="card" autocomplete="on">
@@ -232,7 +233,7 @@ async function onRegistro(fd) {
     const datos = { nombre: fd.get('nombre').trim(), email: fd.get('email').trim(), password: fd.get('password'), mensaje: String(fd.get('mensaje') || '').trim().slice(0, 300) };
     const ses = await S.store.signUp(datos);
     if (!ses) {
-      $('#app').innerHTML = `<div class="auth"><div class="logo-big">FH</div><h1>Revisa tu correo</h1>
+      $('#app').innerHTML = `<div class="auth">${N.nugget('mira', { tam: 'lg', globo: 'Te mandé un correo 📬' })}<h1>Revisa tu correo</h1>
         <p class="sub">Te enviamos un enlace a <b>${esc(datos.email)}</b> para confirmar tu cuenta. Después vuelve aquí e ingresa: tu solicitud se enviará al administrador.</p>
         <button class="btn block" data-a="irLogin">Ir a ingresar</button></div>`;
       return;
@@ -268,7 +269,7 @@ async function vistaEspera() {
   $('#app').innerHTML = `
   ${S.store.modo === 'demo' ? '<div class="demo-banner">MODO DEMO · datos de ejemplo guardados solo en este navegador</div>' : ''}
   <div class="auth">
-    <div class="logo-big">FH</div>
+    ${N.nugget(sol.estado === 'pendiente' ? 'pensando' : 'sofa', { tam: 'lg', anim: sol.estado === 'pendiente' ? 'respirar' : 'flotar', globo: sol.estado === 'pendiente' ? 'Nugget está revisando tu solicitud… 🧐' : '' })}
     <h1>${txt[0]}</h1>
     <div class="alert ${txt[2]}">${sol.estado === 'pendiente' ? I.clock : I.alert}<span>${txt[1]}</span></div>
     <p class="muted u-center"><small>Cuenta: ${esc(S.session.email)}</small></p>
@@ -293,9 +294,9 @@ function vistaBloqueo(error = '') {
   S.pinBuf = '';
   $('#app').innerHTML = `
   <div class="auth">
-    <span class="av lg c${Number(p.color) || 0} u-mxa">${esc((p.nombre || '?')[0])}</span>
+    <div class="u-mxa nugget-dormido">${N.nugget('siesta', { tam: 'lg', anim: 'respirar' })}<div class="zzz"><span>z</span><span>z</span><span>Z</span></div></div>
     <h1>Hola${p.nombre ? ', ' + esc(p.nombre) : ''}</h1>
-    <p class="sub">Ingresa tu PIN para desbloquear</p>
+    <p class="sub">Nugget cuidó tus cuentas mientras no estabas. Ingresa tu PIN 🐾</p>
     <div class="pin-dots" id="pin-dots">${'<i></i>'.repeat(4)}</div>
     <p class="neg u-center u-minh">${esc(error)}</p>
     <div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button type="button" data-a="pinKey" data-k="${n}">${n}</button>`).join('')}
@@ -316,6 +317,7 @@ async function pinKey(k) {
 function sheetOfrecerPin() {
   Sec.marcarPinOfrecido(S.yo.id);
   abrirSheet(`${sheetHead('Desbloqueo rápido')}
+  ${N.nugget('siesta', { tam: 'md', anim: 'respirar', globo: 'Yo vigilo tu cuenta 😼' })}
   <p>Crea un PIN de 4 dígitos para entrar más rápido en este dispositivo. Tu sesión queda protegida y la app se bloquea sola tras unos minutos sin uso.</p>
   <form data-form="pin">
     <label class="f">Nuevo PIN<input type="password" name="pin" inputmode="numeric" pattern="\\d{4}" maxlength="4" required autocomplete="new-password"></label>
@@ -372,7 +374,7 @@ function render() {
   ${S.store.modo === 'demo' ? '<div class="demo-banner">MODO DEMO · datos de ejemplo en este navegador</div>' : ''}
   <header class="top">
     ${S.sub ? `<button class="icon-btn" data-a="volver" aria-label="Volver">${I.back}</button>` : av(S.yo.id)}
-    <div class="t"><h1>${esc(TITULOS[S.sub || S.tab] || 'Finanzas Hogar')}</h1><small>${esc(CFG.NOMBRE_HOGAR || '')}</small></div>
+    <div class="t"><h1>${esc(TITULOS[S.sub || S.tab] || 'NuggetApp')}</h1><small>🐾 NuggetApp · ${esc(CFG.NOMBRE_HOGAR || '')}</small></div>
     <button class="icon-btn" data-a="tab" data-t="mas" aria-label="Más opciones">${I.menu}</button>
   </header>
   ${conMes ? `<div class="mes-sel">
@@ -407,7 +409,8 @@ function vInicio() {
   const presu = alertasPresupuesto(b);
   return `
   <section class="card hero">
-    <small>Hola ${esc(S.yo.nombre)} · tu aporte de ${mesLabel(S.mes).toLowerCase()}</small>
+    <div class="hero-nugget">${N.nugget('mira', { tam: 'sm', anim: 'asomar', globo: N.frase(net < 0 ? 'debes' : net > 0 ? 'teDeben' : 'alDia') })}</div>
+    <small class="t-hero">Hola ${esc(S.yo.nombre)} · tu aporte de ${mesLabel(S.mes).toLowerCase()}</small>
     <div class="big">${clp(cuota)}</div>
     <small>${b.totalIngresos ? `${pct((b.ingresos[yo] || 0) / b.totalIngresos)} de los ingresos del hogar` : 'Aún no hay ingresos registrados este mes'}${b.ajustePiso ? ' · ajustado por piso de equidad' : ''}</small>
     <div class="grid2 u-mt12">
@@ -480,7 +483,7 @@ function vIngresos() {
       <div class="row tap" data-a="verIngreso" data-id="${i.id}"><div class="ico">${I.wallet}</div>
         <div class="grow"><b>${esc(C.TIPOS_INGRESO[i.tipo] || i.tipo)}</b><small>${esc(i.descripcion || '')} · ${fechaTxt(i.fecha)}${i.comprobante ? ' · 📎' : ''}</small></div>
         <div class="end"><b>${clp(i.monto_clp)}</b>${i.moneda !== 'CLP' ? `<br><small>${C.montoTxt(i.monto_original, i.moneda)}</small>` : ''}</div></div>`).join('')
-    : `<div class="empty">${I.wallet}<p>Sin ingresos registrados este mes.</p></div>`}
+    : `<div class="empty">${N.nugget('alfombra', { tam: 'md', anim: 'ladeo' })}<p>Sin ingresos registrados este mes.<br><small>Nugget espera tu primera boleta 📸</small></p></div>`}
   </section>
   ${!cerrado ? `<button class="btn block" data-a="nuevoIngreso">${I.camera} Registrar ingreso con foto</button>` : `<div class="alert ok">${I.lock}<span>Este mes está cerrado.</span></div>`}
   ${otrosIngresosVisibles()}`;
@@ -632,7 +635,7 @@ function vCostos() {
         <div class="grow"><b>${esc(c.nombre)}</b><small>${esc(C.PERIODO_TXT[c.periodicidad])}${C.esProvision(c) ? ` · provisión ${clp(C.provisionMensual(c, S.rates))}/mes` : ''}${c.beneficiarios?.length ? ' · solo ' + c.beneficiarios.map(nombre).join(', ') : ''}</small>
           <div class="chips u-mt4">${c.estado !== 'aprobado' ? estadoChip(c.estado) : pagado ? `<span class="chip ok">Pagado ${clp(pagado)}</span>` : vence ? '<span class="chip warn">Por pagar</span>' : ''}${c.emergencia ? '<span class="chip bad">Emergencia</span>' : ''}</div></div>
         <div class="end"><b>${C.montoTxt(c.monto, c.moneda)}</b>${c.moneda !== 'CLP' ? `<br><small>≈ ${clp(C.aCLP(c.monto, c.moneda, S.rates))}</small>` : ''}</div></div>`;
-    }).join('')}</section>`).join('') : `<div class="empty">${I.receipt}<p>No hay costos en esta vista.</p></div>`}
+    }).join('')}</section>`).join('') : `<div class="empty">${N.nugget('sofa', { tam: 'md', anim: 'ladeo' })}<p>No hay costos en esta vista.<br><small>Nugget descansa, por ahora 😺</small></p></div>`}
   <button class="fab" data-a="nuevoCosto" aria-label="Nuevo costo">${I.plus}</button>`;
 }
 
@@ -778,7 +781,7 @@ function vAprobar() {
   const costos = S.db.costos.filter((c) => ['pendiente', 'en_discusion'].includes(c.estado));
   const prest = S.db.prestamos.filter((p) => ['pendiente', 'en_discusion'].includes(p.estado));
   const saldos = tarjetasSolicitudes() + alertasSaldos();
-  if (!costos.length && !prest.length) return saldos || `<div class="empty">${I.check}<p><b>Todo al día.</b><br>No hay solicitudes pendientes.</p></div>`;
+  if (!costos.length && !prest.length) return saldos || `<div class="empty">${N.nugget('panza', { tam: 'xl', anim: 'respirar' })}<p><b>Todo al día.</b><br>Nugget aprueba con la panza al aire 🐾</p></div>`;
   return `
   ${saldos}
   <p class="muted"><small>Los costos nuevos necesitan la aprobación de todos. Si nadie rechaza dentro de ${S.db.ajustes.plazo_dias ?? 3} días, se aprueban solos.</small></p>
@@ -808,7 +811,8 @@ async function resolverAcceso(id, aprobar) {
     await S.store.update('solicitudes', id, { estado: aprobar ? 'aprobada' : 'rechazada', resuelta_por: S.yo.id, resuelta_en: new Date().toISOString() });
     await log('acceso', id, `${aprobar ? 'Aprobó' : 'Rechazó'} el acceso de ${x.nombre} (${x.email})`, null);
     S.store.fn('acceso', { body: { accion: 'resuelta', id } }).catch(() => {});
-  }, aprobar ? `${x.nombre} ya es integrante del hogar` : 'Solicitud rechazada');
+    if (aprobar) setTimeout(() => N.huellitas(14), 200);
+  }, aprobar ? `${x.nombre} ya es integrante del hogar. ¡Nugget le da la bienvenida!` : 'Solicitud rechazada');
 }
 async function cambiarActivo(id, activo) {
   const m = S.db.miembros.find((x) => x.id === id);
@@ -984,6 +988,7 @@ async function cambiarLiquidacion(id, estado) {
     await S.store.update('liquidaciones', id, patch);
     await log('liquidacion', id, estado === 'confirmada' ? `Confirmó recibir ${clp(l.monto)} de ${nombre(l.de)}` : `Indicó que no recibió ${clp(l.monto)} de ${nombre(l.de)}`, null);
     if (estado === 'pendiente') notificar('recordatorio', `${S.yo.nombre} indica que aún no le llega la transferencia de ${clp(l.monto)} (liquidación de ${mesLabel(l.mes)}). Revísala.`);
+    if (estado === 'confirmada') setTimeout(() => N.huellitas(10), 200);
   }, estado === 'confirmada' ? 'Transferencia confirmada' : 'Marcada como no recibida');
 }
 function sheetCerrarMes() {
@@ -1031,6 +1036,7 @@ function vMas() {
     ['config', I.gear, 'Configuración', 'Perfil, reglas, IA, seguridad'],
   ];
   return `<div class="menu-grid u-mt8">${items.map(([id, ico, t, d]) => `<button data-a="sub" data-t="${id}">${ico}<b>${t}</b><small class="muted">${d}</small></button>`).join('')}</div>
+  <section class="card firma u-mt18">${N.nugget('sol', { tam: 'md', anim: 'respirar' })}<div><b class="marca">Nugget<b>App</b></b><p class="muted"><small>Hecha con cariño (y pelos naranjos) para la ${esc(CFG.NOMBRE_HOGAR || 'familia')} 🧡</small></p></div></section>
   <button class="btn sec block u-mt18" data-a="bloquear">${I.lock} Bloquear ahora</button>
   <button class="btn ghost block" data-a="salir">Cerrar sesión</button>`;
 }
@@ -1312,6 +1318,7 @@ const A = {
   volver: () => { S.sub = null; render(); },
   mes: async (el) => { S.mes = C.addMes(S.mes, Number(el.dataset.d)); if (!S.totales[S.mes]) await cargarTotales(S.mes).catch(() => {}); render(); },
   elegirPerfil: (el) => vistaLogin(el.dataset.email),
+  tocarNugget: (el) => N.tocar(el),
   irRegistro: () => vistaLogin('', 'registro'),
   irLogin: () => vistaLogin(),
   revisarAcceso: () => entrar(),
@@ -1373,7 +1380,7 @@ const A = {
   editarPresupuesto: (el) => sheetPresupuesto(el.dataset.id),
   exportar: () => {
     const blob = new Blob([JSON.stringify({ exportado: new Date().toISOString(), ...S.db }, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `finanzas-hogar-${C.hoyISO()}.json`; a.click();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `nuggetapp-respaldo-${C.hoyISO()}.json`; a.click();
   },
   resetDemo: async () => { S.store.reset(); await salir(); location.reload(); },
 };
@@ -1405,7 +1412,7 @@ const FORMS = {
   costo: (fd) => guardar(() => guardarCosto(fd), fd.get('emergencia') === 'on' ? 'Emergencia registrada y aprobada' : 'Enviado a aprobación'),
   pago: (fd) => guardar(() => guardarPago(fd), 'Pago registrado'),
   voto: (fd) => guardar(() => guardarVoto(fd), 'Listo'),
-  cierre: (fd) => guardar(() => guardarCierre(fd), 'Mes cerrado'),
+  cierre: (fd) => guardar(async () => { await guardarCierre(fd); setTimeout(() => N.huellitas(), 200); }, '¡Mes cerrado! Nugget está orgulloso'),
   informar: (fd) => guardar(() => guardarInformar(fd), 'Transferencia informada'),
   prestamo: (fd) => guardar(() => guardarPrestamo(fd), 'Solicitud enviada'),
   ajustePrestamo: (fd) => guardar(() => guardarAjustePrestamo(fd), 'Condiciones actualizadas'),

@@ -2,7 +2,7 @@
 //  - accion "solicitar": quien creó su cuenta avisa a los administradores.
 //  - accion "resuelta":  un administrador avisa a la persona si fue aprobada o rechazada.
 // Variables: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY, NOTIFY_FROM
-import { json, rateLimit, sameOrigin, env, httpError, claveServicio } from '../lib/auth.mjs';
+import { json, rateLimit, sameOrigin, env, httpError, claveServicio, remitente } from '../lib/auth.mjs';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -23,12 +23,12 @@ async function srv(path) {
 async function correo(to, subject, cuerpo) {
   const sitio = env('URL');
   const html = `<div style="font-family:Arial,sans-serif;max-width:520px">${cuerpo}
-    ${sitio ? `<p><a href="${esc(sitio)}" style="background:#0f766e;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Abrir Finanzas Hogar</a></p>` : ''}
-    <p style="color:#64748b;font-size:12px">Correo automático de Finanzas Hogar.</p></div>`;
+    ${sitio ? `<p><a href="${esc(sitio)}" style="background:#ea580c;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Abrir NuggetApp 🐾</a></p>` : ''}
+    <p style="color:#64748b;font-size:12px">Correo automático de NuggetApp 🐾</p></div>`;
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { authorization: `Bearer ${env('RESEND_API_KEY')}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ from: env('NOTIFY_FROM'), to, subject: `Finanzas Hogar · ${subject}`, html }),
+    body: JSON.stringify({ from: remitente(), to, subject: `NuggetApp · ${subject}`, html }),
   });
   if (!r.ok) throw httpError(502, 'No se pudo enviar el correo');
 }
@@ -50,7 +50,7 @@ export default async (req) => {
       const admins = await srv('miembros?select=email&rol=eq.admin&activo=eq.true');
       if (!admins.length) return json(200, { ok: false, omitido: 'Sin administradores' });
       await correo(admins.map((a) => a.email), 'Nueva solicitud de acceso',
-        `<h2 style="color:#0f766e">Nueva solicitud de acceso</h2>
+        `<h2 style="color:#ea580c">Nueva solicitud de acceso</h2>
          <p><b>${esc(sol.nombre)}</b> (${esc(sol.email)}) creó una cuenta y pide entrar al hogar.</p>
          ${sol.mensaje ? `<p style="background:#f1f5f9;padding:12px;border-radius:8px">${esc(sol.mensaje)}</p>` : ''}
          <p>Ábrela en la app (pestaña <b>Aprobar</b>) para aprobarla o rechazarla. Si no reconoces a esta persona, recházala.</p>`);
@@ -65,8 +65,8 @@ export default async (req) => {
       if (!sol || sol.estado === 'pendiente') throw httpError(400, 'La solicitud no está resuelta');
       const ok = sol.estado === 'aprobada';
       await correo([sol.email], ok ? 'Tu acceso fue aprobado' : 'Tu solicitud de acceso',
-        ok ? `<h2 style="color:#0f766e">¡Bienvenido/a, ${esc(sol.nombre)}!</h2><p>Tu acceso fue aprobado. Ya puedes ingresar con tu correo y contraseña.</p>`
-          : `<h2 style="color:#0f766e">Hola ${esc(sol.nombre)}</h2><p>Tu solicitud de acceso no fue aprobada. Si crees que es un error, contacta al administrador.</p>`);
+        ok ? `<h2 style="color:#ea580c">¡Bienvenido/a, ${esc(sol.nombre)}!</h2><p>Tu acceso fue aprobado. Ya puedes ingresar con tu correo y contraseña.</p>`
+          : `<h2 style="color:#ea580c">Hola ${esc(sol.nombre)}</h2><p>Tu solicitud de acceso no fue aprobada. Si crees que es un error, contacta al administrador.</p>`);
       return json(200, { ok: true });
     }
     throw httpError(400, 'Acción inválida');

@@ -77,4 +77,11 @@ export function claveServicio() {
   return k.startsWith('eyJ') ? { apikey: k, authorization: `Bearer ${k}` } : { apikey: k };
 }
 
+// Remitente de los correos: siempre con el nombre "NuggetApp" y la dirección de NOTIFY_FROM
+export function remitente() {
+  const v = env('NOTIFY_FROM');
+  const m = v.match(/<([^>]+)>/);
+  return `NuggetApp <${m ? m[1] : v}>`;
+}
+
 export { env };

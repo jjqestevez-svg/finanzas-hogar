@@ -1072,6 +1072,115 @@
     });
   }
 
+  // app/js/nugget.js
+  var F = (n) => `img/nugget-${n}.webp`;
+  var FOTOS = {
+    hola: F("hola"),
+    sol: F("sol"),
+    alfombra: F("alfombra"),
+    curioso: F("curioso"),
+    siesta: F("siesta"),
+    sofa: F("sofa"),
+    panza: F("panza"),
+    mira: F("mira"),
+    pensando: F("pensando")
+  };
+  var azar = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  var FRASES = {
+    cargando: [
+      "Nugget est\xE1 contando las monedas\u2026",
+      "Nugget revisa las boletas con sus patitas\u2026",
+      "Nugget est\xE1 despertando de la siesta\u2026",
+      "Ordenando los n\xFAmeros (y los pelos naranjos)\u2026"
+    ],
+    toque: [
+      "\xA1Miau! \u{1F43E}",
+      "Prrrr\u2026 prrrr\u2026",
+      "\xBFMe das un snack?",
+      "Yo apruebo este presupuesto \u{1F63C}",
+      "Recuerda subir tus boletas \u{1F4F8}",
+      "Soy esponjoso y lo s\xE9 \u2728",
+      "Cuidado con el supermercado\u2026 \u{1F41F}",
+      "\xA1M\xE1s at\xFAn en el presupuesto!",
+      "Nugget ve todo \u{1F440}"
+    ],
+    debes: ["Te falta aportar este mes. \xA1Nugget conf\xEDa en ti! \u{1F4AA}", "Uy, quedan pagos pendientes\u2026 Nugget te espera \u{1F43E}"],
+    teDeben: ["\xA1Te deben plata! Nugget ya lo anot\xF3 \u{1F4DD}", "Vas adelantado este mes. \xA1Bien ah\xED! \u{1F63A}"],
+    alDia: ["Todo en orden. Nugget ronronea tranquilo \u{1F638}", "Cuentas claras, gato feliz \u{1F43E}"]
+  };
+  function nugget(foto, { tam = "md", anim = "flotar", globo = "", alt = "Nugget, el gato de la familia", clase = "" } = {}) {
+    return `<figure class="nugget n-${tam} ${clase}">
+    <button type="button" class="nugget-btn a-${anim}" data-a="tocarNugget" aria-label="Acariciar a Nugget">
+      <img src="${FOTOS[foto] || FOTOS.mira}" alt="${alt}" loading="lazy" decoding="async" width="480" height="480">
+    </button>
+    ${globo ? `<figcaption class="globo">${globo}</figcaption>` : ""}
+  </figure>`;
+  }
+  function gatitoAnimado(texto = azar(FRASES.cargando)) {
+    return `<div class="gatito-wrap" role="status">
+  <svg class="gatito" viewBox="0 0 200 180" aria-hidden="true">
+    <ellipse cx="100" cy="168" rx="58" ry="8" class="g-sombra"/>
+    <path class="g-cola" d="M140 150 C 185 150, 190 105, 165 92" />
+    <ellipse cx="100" cy="128" rx="48" ry="40" class="g-naranjo"/>
+    <ellipse cx="100" cy="140" rx="28" ry="26" class="g-blanco"/>
+    <ellipse cx="78" cy="162" rx="13" ry="8" class="g-blanco"/>
+    <ellipse cx="122" cy="162" rx="13" ry="8" class="g-blanco"/>
+    <g class="g-cabeza">
+      <path class="g-oreja-i" d="M62 62 L58 22 L90 46 Z"/>
+      <path class="g-oreja-d" d="M138 62 L142 22 L110 46 Z"/>
+      <path d="M65 54 L63 32 L82 46 Z" class="g-rosado"/>
+      <path d="M135 54 L137 32 L118 46 Z" class="g-rosado"/>
+      <ellipse cx="100" cy="72" rx="46" ry="38" class="g-naranjo"/>
+      <path d="M100 38 C 92 52, 90 70, 100 84 C 110 70, 108 52, 100 38 Z" class="g-blanco"/>
+      <ellipse cx="100" cy="92" rx="22" ry="14" class="g-blanco"/>
+      <path d="M72 50 l8 6 M128 50 l-8 6 M70 60 l9 3 M130 60 l-9 3" class="g-raya"/>
+      <g class="g-ojos">
+        <ellipse cx="82" cy="72" rx="8" ry="9" class="g-ojo"/>
+        <ellipse cx="118" cy="72" rx="8" ry="9" class="g-ojo"/>
+        <ellipse cx="84" cy="69" rx="2.6" ry="3" class="g-brillo"/>
+        <ellipse cx="120" cy="69" rx="2.6" ry="3" class="g-brillo"/>
+      </g>
+      <path d="M95 85 h10 l-5 6 z" class="g-nariz"/>
+      <path d="M100 91 q-5 6 -10 2 M100 91 q5 6 10 2" class="g-boca"/>
+      <path d="M68 88 h-24 M68 93 l-22 6 M132 88 h24 M132 93 l22 6" class="g-bigote"/>
+    </g>
+  </svg>
+  <p>${texto}</p>
+</div>`;
+  }
+  function huellitas(n = 18) {
+    const cont = document.createElement("div");
+    cont.className = "huellitas";
+    cont.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < n; i++) {
+      const s2 = document.createElement("span");
+      s2.textContent = Math.random() < 0.8 ? "\u{1F43E}" : "\u{1F9E1}";
+      s2.style.left = Math.random() * 100 + "vw";
+      s2.style.animationDelay = Math.random() * 0.9 + "s";
+      s2.style.fontSize = 18 + Math.random() * 22 + "px";
+      cont.appendChild(s2);
+    }
+    document.body.appendChild(cont);
+    setTimeout(() => cont.remove(), 3600);
+  }
+  function tocar(btn) {
+    const fig = btn.closest(".nugget");
+    btn.classList.remove("a-saltito");
+    void btn.offsetWidth;
+    btn.classList.add("a-saltito");
+    let g = fig.querySelector(".globo");
+    if (!g) {
+      g = document.createElement("figcaption");
+      g.className = "globo";
+      fig.appendChild(g);
+    }
+    g.textContent = azar(FRASES.toque);
+    g.classList.remove("pop");
+    void g.offsetWidth;
+    g.classList.add("pop");
+  }
+  var frase = (tipo) => azar(FRASES[tipo] || FRASES.toque);
+
   // app/js/app.js
   var { esc: esc2, clp: clp2, pct: pct2, mesLabel: mesLabel2, COMUN: COMUN2 } = core_exports;
   var CFG = window.FH_CONFIG || {};
@@ -1091,7 +1200,7 @@
   };
   function toast(msg, bad = false) {
     const t = $("#toast");
-    t.textContent = msg;
+    t.textContent = (bad ? "" : "\u{1F43E} ") + msg;
     t.className = "toast" + (bad ? " bad" : "");
     t.hidden = false;
     clearTimeout(toast._t);
@@ -1243,7 +1352,7 @@
     await entrar();
   }
   async function entrar() {
-    $("#app").innerHTML = '<div class="boot"><div class="logo-big">FH</div><p>Cargando tus datos\u2026</p></div>';
+    $("#app").innerHTML = `<div class="boot">${gatitoAnimado()}</div>`;
     try {
       await recargar();
     } catch (e) {
@@ -1291,9 +1400,9 @@
     $("#app").innerHTML = `
   ${demo ? '<div class="demo-banner">MODO DEMO \xB7 datos de ejemplo guardados solo en este navegador</div>' : ""}
   <div class="auth">
-    <div class="logo-big">FH</div>
-    <h1>Finanzas Hogar</h1>
-    <p class="sub">${esc2(CFG.NOMBRE_HOGAR || "Hogar")}</p>
+    ${nugget("hola", { tam: "xl", anim: "flotar", globo: "\xA1Miau! Bienvenido a NuggetApp \u{1F43E}" })}
+    <h1 class="marca">Nugget<b>App</b></h1>
+    <p class="sub">Las finanzas de la ${esc2(CFG.NOMBRE_HOGAR || "familia")}</p>
     ${perfiles2.length ? `<div class="perfiles">${perfiles2.map((p) => `
       <button type="button" class="perfil ${p.email === sel ? "sel" : ""}" data-a="elegirPerfil" data-email="${esc2(p.email)}">
         <span class="av lg c${Number(p.color) || 0}">${esc2((p.nombre || "?")[0])}</span><b>${esc2(p.nombre)}</b><small>${esc2(p.email)}</small>
@@ -1314,7 +1423,7 @@
     $("#app").innerHTML = `
   ${S.store.modo === "demo" ? '<div class="demo-banner">MODO DEMO \xB7 datos de ejemplo guardados solo en este navegador</div>' : ""}
   <div class="auth">
-    <div class="logo-big">FH</div>
+    ${nugget("curioso", { tam: "lg", anim: "ladeo", globo: "\xBFY t\xFA qui\xE9n eres? \u{1F440}" })}
     <h1>Solicitar acceso</h1>
     <p class="sub">Crea tu cuenta. El administrador del hogar debe aprobarla antes de que puedas ver los datos.</p>
     <form data-form="registro" class="card" autocomplete="on">
@@ -1337,7 +1446,7 @@
       const datos = { nombre: fd.get("nombre").trim(), email: fd.get("email").trim(), password: fd.get("password"), mensaje: String(fd.get("mensaje") || "").trim().slice(0, 300) };
       const ses = await S.store.signUp(datos);
       if (!ses) {
-        $("#app").innerHTML = `<div class="auth"><div class="logo-big">FH</div><h1>Revisa tu correo</h1>
+        $("#app").innerHTML = `<div class="auth">${nugget("mira", { tam: "lg", globo: "Te mand\xE9 un correo \u{1F4EC}" })}<h1>Revisa tu correo</h1>
         <p class="sub">Te enviamos un enlace a <b>${esc2(datos.email)}</b> para confirmar tu cuenta. Despu\xE9s vuelve aqu\xED e ingresa: tu solicitud se enviar\xE1 al administrador.</p>
         <button class="btn block" data-a="irLogin">Ir a ingresar</button></div>`;
         return;
@@ -1377,7 +1486,7 @@
     $("#app").innerHTML = `
   ${S.store.modo === "demo" ? '<div class="demo-banner">MODO DEMO \xB7 datos de ejemplo guardados solo en este navegador</div>' : ""}
   <div class="auth">
-    <div class="logo-big">FH</div>
+    ${nugget(sol.estado === "pendiente" ? "pensando" : "sofa", { tam: "lg", anim: sol.estado === "pendiente" ? "respirar" : "flotar", globo: sol.estado === "pendiente" ? "Nugget est\xE1 revisando tu solicitud\u2026 \u{1F9D0}" : "" })}
     <h1>${txt[0]}</h1>
     <div class="alert ${txt[2]}">${sol.estado === "pendiente" ? I.clock : I.alert}<span>${txt[1]}</span></div>
     <p class="muted u-center"><small>Cuenta: ${esc2(S.session.email)}</small></p>
@@ -1403,9 +1512,9 @@
     S.pinBuf = "";
     $("#app").innerHTML = `
   <div class="auth">
-    <span class="av lg c${Number(p.color) || 0} u-mxa">${esc2((p.nombre || "?")[0])}</span>
+    <div class="u-mxa nugget-dormido">${nugget("siesta", { tam: "lg", anim: "respirar" })}<div class="zzz"><span>z</span><span>z</span><span>Z</span></div></div>
     <h1>Hola${p.nombre ? ", " + esc2(p.nombre) : ""}</h1>
-    <p class="sub">Ingresa tu PIN para desbloquear</p>
+    <p class="sub">Nugget cuid\xF3 tus cuentas mientras no estabas. Ingresa tu PIN \u{1F43E}</p>
     <div class="pin-dots" id="pin-dots">${"<i></i>".repeat(4)}</div>
     <p class="neg u-center u-minh">${esc2(error)}</p>
     <div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button type="button" data-a="pinKey" data-k="${n}">${n}</button>`).join("")}
@@ -1432,6 +1541,7 @@
   function sheetOfrecerPin() {
     marcarPinOfrecido(S.yo.id);
     abrirSheet(`${sheetHead("Desbloqueo r\xE1pido")}
+  ${nugget("siesta", { tam: "md", anim: "respirar", globo: "Yo vigilo tu cuenta \u{1F63C}" })}
   <p>Crea un PIN de 4 d\xEDgitos para entrar m\xE1s r\xE1pido en este dispositivo. Tu sesi\xF3n queda protegida y la app se bloquea sola tras unos minutos sin uso.</p>
   <form data-form="pin">
     <label class="f">Nuevo PIN<input type="password" name="pin" inputmode="numeric" pattern="\\d{4}" maxlength="4" required autocomplete="new-password"></label>
@@ -1493,7 +1603,7 @@
   ${S.store.modo === "demo" ? '<div class="demo-banner">MODO DEMO \xB7 datos de ejemplo en este navegador</div>' : ""}
   <header class="top">
     ${S.sub ? `<button class="icon-btn" data-a="volver" aria-label="Volver">${I.back}</button>` : av(S.yo.id)}
-    <div class="t"><h1>${esc2(TITULOS[S.sub || S.tab] || "Finanzas Hogar")}</h1><small>${esc2(CFG.NOMBRE_HOGAR || "")}</small></div>
+    <div class="t"><h1>${esc2(TITULOS[S.sub || S.tab] || "NuggetApp")}</h1><small>\u{1F43E} NuggetApp \xB7 ${esc2(CFG.NOMBRE_HOGAR || "")}</small></div>
     <button class="icon-btn" data-a="tab" data-t="mas" aria-label="M\xE1s opciones">${I.menu}</button>
   </header>
   ${conMes ? `<div class="mes-sel">
@@ -1534,7 +1644,8 @@
     const presu = alertasPresupuesto(b);
     return `
   <section class="card hero">
-    <small>Hola ${esc2(S.yo.nombre)} \xB7 tu aporte de ${mesLabel2(S.mes).toLowerCase()}</small>
+    <div class="hero-nugget">${nugget("mira", { tam: "sm", anim: "asomar", globo: frase(net < 0 ? "debes" : net > 0 ? "teDeben" : "alDia") })}</div>
+    <small class="t-hero">Hola ${esc2(S.yo.nombre)} \xB7 tu aporte de ${mesLabel2(S.mes).toLowerCase()}</small>
     <div class="big">${clp2(cuota)}</div>
     <small>${b.totalIngresos ? `${pct2((b.ingresos[yo] || 0) / b.totalIngresos)} de los ingresos del hogar` : "A\xFAn no hay ingresos registrados este mes"}${b.ajustePiso ? " \xB7 ajustado por piso de equidad" : ""}</small>
     <div class="grid2 u-mt12">
@@ -1600,7 +1711,7 @@
     ${mios.length ? mios.map((i) => `
       <div class="row tap" data-a="verIngreso" data-id="${i.id}"><div class="ico">${I.wallet}</div>
         <div class="grow"><b>${esc2(TIPOS_INGRESO[i.tipo] || i.tipo)}</b><small>${esc2(i.descripcion || "")} \xB7 ${fechaTxt(i.fecha)}${i.comprobante ? " \xB7 \u{1F4CE}" : ""}</small></div>
-        <div class="end"><b>${clp2(i.monto_clp)}</b>${i.moneda !== "CLP" ? `<br><small>${montoTxt(i.monto_original, i.moneda)}</small>` : ""}</div></div>`).join("") : `<div class="empty">${I.wallet}<p>Sin ingresos registrados este mes.</p></div>`}
+        <div class="end"><b>${clp2(i.monto_clp)}</b>${i.moneda !== "CLP" ? `<br><small>${montoTxt(i.monto_original, i.moneda)}</small>` : ""}</div></div>`).join("") : `<div class="empty">${nugget("alfombra", { tam: "md", anim: "ladeo" })}<p>Sin ingresos registrados este mes.<br><small>Nugget espera tu primera boleta \u{1F4F8}</small></p></div>`}
   </section>
   ${!cerrado ? `<button class="btn block" data-a="nuevoIngreso">${I.camera} Registrar ingreso con foto</button>` : `<div class="alert ok">${I.lock}<span>Este mes est\xE1 cerrado.</span></div>`}
   ${otrosIngresosVisibles()}`;
@@ -1773,7 +1884,7 @@
         <div class="grow"><b>${esc2(c.nombre)}</b><small>${esc2(PERIODO_TXT[c.periodicidad])}${esProvision(c) ? ` \xB7 provisi\xF3n ${clp2(provisionMensual(c, S.rates))}/mes` : ""}${c.beneficiarios?.length ? " \xB7 solo " + c.beneficiarios.map(nombre).join(", ") : ""}</small>
           <div class="chips u-mt4">${c.estado !== "aprobado" ? estadoChip(c.estado) : pagado ? `<span class="chip ok">Pagado ${clp2(pagado)}</span>` : vence ? '<span class="chip warn">Por pagar</span>' : ""}${c.emergencia ? '<span class="chip bad">Emergencia</span>' : ""}</div></div>
         <div class="end"><b>${montoTxt(c.monto, c.moneda)}</b>${c.moneda !== "CLP" ? `<br><small>\u2248 ${clp2(aCLP(c.monto, c.moneda, S.rates))}</small>` : ""}</div></div>`;
-    }).join("")}</section>`).join("") : `<div class="empty">${I.receipt}<p>No hay costos en esta vista.</p></div>`}
+    }).join("")}</section>`).join("") : `<div class="empty">${nugget("sofa", { tam: "md", anim: "ladeo" })}<p>No hay costos en esta vista.<br><small>Nugget descansa, por ahora \u{1F63A}</small></p></div>`}
   <button class="fab" data-a="nuevoCosto" aria-label="Nuevo costo">${I.plus}</button>`;
   }
   function sheetCosto(c) {
@@ -1927,7 +2038,7 @@
     const costos = S.db.costos.filter((c) => ["pendiente", "en_discusion"].includes(c.estado));
     const prest = S.db.prestamos.filter((p) => ["pendiente", "en_discusion"].includes(p.estado));
     const saldos = tarjetasSolicitudes() + alertasSaldos();
-    if (!costos.length && !prest.length) return saldos || `<div class="empty">${I.check}<p><b>Todo al d\xEDa.</b><br>No hay solicitudes pendientes.</p></div>`;
+    if (!costos.length && !prest.length) return saldos || `<div class="empty">${nugget("panza", { tam: "xl", anim: "respirar" })}<p><b>Todo al d\xEDa.</b><br>Nugget aprueba con la panza al aire \u{1F43E}</p></div>`;
     return `
   ${saldos}
   <p class="muted"><small>Los costos nuevos necesitan la aprobaci\xF3n de todos. Si nadie rechaza dentro de ${S.db.ajustes.plazo_dias ?? 3} d\xEDas, se aprueban solos.</small></p>
@@ -1958,7 +2069,8 @@
       await log("acceso", id, `${aprobar ? "Aprob\xF3" : "Rechaz\xF3"} el acceso de ${x.nombre} (${x.email})`, null);
       S.store.fn("acceso", { body: { accion: "resuelta", id } }).catch(() => {
       });
-    }, aprobar ? `${x.nombre} ya es integrante del hogar` : "Solicitud rechazada");
+      if (aprobar) setTimeout(() => huellitas(14), 200);
+    }, aprobar ? `${x.nombre} ya es integrante del hogar. \xA1Nugget le da la bienvenida!` : "Solicitud rechazada");
   }
   async function cambiarActivo(id, activo) {
     const m = S.db.miembros.find((x) => x.id === id);
@@ -2130,6 +2242,7 @@
       await S.store.update("liquidaciones", id, patch);
       await log("liquidacion", id, estado === "confirmada" ? `Confirm\xF3 recibir ${clp2(l.monto)} de ${nombre(l.de)}` : `Indic\xF3 que no recibi\xF3 ${clp2(l.monto)} de ${nombre(l.de)}`, null);
       if (estado === "pendiente") notificar("recordatorio", `${S.yo.nombre} indica que a\xFAn no le llega la transferencia de ${clp2(l.monto)} (liquidaci\xF3n de ${mesLabel2(l.mes)}). Rev\xEDsala.`);
+      if (estado === "confirmada") setTimeout(() => huellitas(10), 200);
     }, estado === "confirmada" ? "Transferencia confirmada" : "Marcada como no recibida");
   }
   function sheetCerrarMes() {
@@ -2186,6 +2299,7 @@
       ["config", I.gear, "Configuraci\xF3n", "Perfil, reglas, IA, seguridad"]
     ];
     return `<div class="menu-grid u-mt8">${items.map(([id, ico, t, d]) => `<button data-a="sub" data-t="${id}">${ico}<b>${t}</b><small class="muted">${d}</small></button>`).join("")}</div>
+  <section class="card firma u-mt18">${nugget("sol", { tam: "md", anim: "respirar" })}<div><b class="marca">Nugget<b>App</b></b><p class="muted"><small>Hecha con cari\xF1o (y pelos naranjos) para la ${esc2(CFG.NOMBRE_HOGAR || "familia")} \u{1F9E1}</small></p></div></section>
   <button class="btn sec block u-mt18" data-a="bloquear">${I.lock} Bloquear ahora</button>
   <button class="btn ghost block" data-a="salir">Cerrar sesi\xF3n</button>`;
   }
@@ -2479,6 +2593,7 @@
       render();
     },
     elegirPerfil: (el) => vistaLogin(el.dataset.email),
+    tocarNugget: (el) => tocar(el),
     irRegistro: () => vistaLogin("", "registro"),
     irLogin: () => vistaLogin(),
     revisarAcceso: () => entrar(),
@@ -2587,7 +2702,7 @@
       const blob = new Blob([JSON.stringify({ exportado: (/* @__PURE__ */ new Date()).toISOString(), ...S.db }, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `finanzas-hogar-${hoyISO()}.json`;
+      a.download = `nuggetapp-respaldo-${hoyISO()}.json`;
       a.click();
     },
     resetDemo: async () => {
@@ -2636,7 +2751,10 @@
     costo: (fd) => guardar(() => guardarCosto(fd), fd.get("emergencia") === "on" ? "Emergencia registrada y aprobada" : "Enviado a aprobaci\xF3n"),
     pago: (fd) => guardar(() => guardarPago(fd), "Pago registrado"),
     voto: (fd) => guardar(() => guardarVoto(fd), "Listo"),
-    cierre: (fd) => guardar(() => guardarCierre(fd), "Mes cerrado"),
+    cierre: (fd) => guardar(async () => {
+      await guardarCierre(fd);
+      setTimeout(() => huellitas(), 200);
+    }, "\xA1Mes cerrado! Nugget est\xE1 orgulloso"),
     informar: (fd) => guardar(() => guardarInformar(fd), "Transferencia informada"),
     prestamo: (fd) => guardar(() => guardarPrestamo(fd), "Solicitud enviada"),
     ajustePrestamo: (fd) => guardar(() => guardarAjustePrestamo(fd), "Condiciones actualizadas"),

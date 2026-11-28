@@ -1,6 +1,6 @@
-# Finanzas Hogar · Guía de despliegue
+# NuggetApp 🐾 · Guía de despliegue
 
-App web móvil para administrar las finanzas compartidas del hogar (Beatriz, Pablo y Juan).
+App web móvil para administrar las finanzas compartidas del hogar (Beatriz, Pablo y Juan), con Nugget, el gato de la familia, como mascota.
 Frontend estático en **Netlify**, base de datos y usuarios en **Supabase**, lectura de comprobantes con **Claude o ChatGPT**.
 
 ```

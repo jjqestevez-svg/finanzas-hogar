@@ -13,7 +13,7 @@
 //  Variables necesarias en Netlify:
 //    SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (solo servidor), RESEND_API_KEY, NOTIFY_FROM
 // =====================================================================
-import { env, claveServicio } from '../lib/auth.mjs';
+import { env, claveServicio, remitente } from '../lib/auth.mjs';
 
 export const config = { schedule: '0 12 * * *' };
 
@@ -91,14 +91,14 @@ async function enviar(miembro, items, sitio) {
     : items.some((i) => i.tipo === 'confirmar') ? 'Confirma una transferencia recibida'
       : 'Recuerda registrar tus ingresos';
   const html = `<div style="font-family:Arial,sans-serif;max-width:520px">
-    <h2 style="color:#0f766e">Hola ${esc(miembro.nombre)}</h2>
+    <h2 style="color:#ea580c">Hola ${esc(miembro.nombre)}</h2>
     <ul style="padding-left:18px">${items.map((i) => `<li style="margin:8px 0">${esc(i.txt)}</li>`).join('')}</ul>
-    ${sitio ? `<p><a href="${esc(sitio)}" style="background:#0f766e;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Abrir Finanzas Hogar</a></p>` : ''}
+    ${sitio ? `<p><a href="${esc(sitio)}" style="background:#ea580c;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Abrir NuggetApp 🐾</a></p>` : ''}
     <p style="color:#64748b;font-size:12px">Recordatorio automático diario. Dejará de llegar cuando todo esté al día.</p></div>`;
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { authorization: `Bearer ${env('RESEND_API_KEY')}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ from: env('NOTIFY_FROM'), to: [miembro.email], subject: `Finanzas Hogar · ${asunto}`, html }),
+    body: JSON.stringify({ from: remitente(), to: [miembro.email], subject: `NuggetApp · ${asunto}`, html }),
   });
   if (!r.ok) throw new Error(`Resend ${r.status}`);
 }
