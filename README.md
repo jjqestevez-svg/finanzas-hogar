@@ -58,7 +58,8 @@ La publishable key es pública por diseño; la protección real son las polític
 | `AI_MODEL_OPENAI` | No | Modelo por defecto (ej. `gpt-4o-mini`) |
 | `BCCH_TOKEN` o `BCCH_USER` + `BCCH_PASS` | Recomendado | UF y dólar oficiales del Banco Central (registro gratis en si3.bcentral.cl). Sin esto se usa mindicador.cl |
 | `RESEND_API_KEY` + `NOTIFY_FROM` | Para correos | Avisos y recordatorios por correo (resend.com, plan gratis). Ej.: `Finanzas Hogar <hogar@tudominio.cl>` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Para recordatorios y avisos de acceso | La usan **solo** las funciones `recordatorios` y `acceso` (avisar al administrador de nuevas solicitudes y al solicitante cuando se resuelven). Es la **Secret key** `sb_secret_…` de Supabase → Settings → API Keys (o la antigua service_role). **Nunca** la pongas en `config.js` |
+| `VAPID_PUBLIC_KEY` + `VAPID_PRIVATE_KEY` | Para notificaciones al teléfono | Claves Web Push. Se generan con `npx web-push generate-vapid-keys`. Opcional `VAPID_SUBJECT` (ej. `mailto:tu@correo.cl`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Para recordatorios, avisos de acceso y notificaciones | La usan **solo** las funciones del servidor (`recordatorios`, `acceso`, `notificar`) (avisar al administrador de nuevas solicitudes y al solicitante cuando se resuelven). Es la **Secret key** `sb_secret_…` de Supabase → Settings → API Keys (o la antigua service_role). **Nunca** la pongas en `config.js` |
 
 3. Vuelve a desplegar tras cargar las variables. Pon límites de gasto mensual en la consola de Anthropic/OpenAI.
 
@@ -83,17 +84,24 @@ Abre la URL en Safari/Chrome → *Compartir → Agregar a pantalla de inicio*. F
 5. El último día del mes se cierra en uno de dos modos: **Liquidar** (se hacen las transferencias) o **Arrastrar** (los saldos pasan al mes siguiente).
 
 ## Recordatorios automáticos
-La función `netlify/functions/recordatorios.mjs` corre sola todos los días a las 12:00 UTC (9:00 en Chile en horario de verano, 8:00 en invierno). Cada persona recibe como máximo **un correo al día** con todo lo que tiene pendiente:
+La función `netlify/functions/recordatorios.mjs` corre **cada hora** y Nugget insiste por **correo y notificación al teléfono** a quien tenga algo pendiente. Nunca envía entre las 22:00 y las 08:00 (hora de Chile).
 
-- **Ingresos:** los días 25 y el último de cada mes, a quien aún no registra ingresos del mes.
-- **Saldos (todos los días):** cuando se cierra un mes en modo *Liquidar*, cada transferencia queda registrada:
-  1. *Pendiente* → quien paga recibe un recordatorio diario hasta que toca **"Ya transferí"** (puede adjuntar el comprobante).
-  2. *Por confirmar* → quien recibe recibe un recordatorio diario hasta que toca **"Confirmar recibido"** o **"No me llegó"**, que la devuelve a pendiente.
+- **Aprobaciones:** si te falta votar un costo o préstamo (o, si eres administrador, aprobar una solicitud de acceso), te recuerda cada **N horas** hasta que lo hagas. N se ajusta en Configuración → Reglas del hogar (por defecto 6).
+- **Saldos (una vez al día):** cuando se cierra un mes en modo *Liquidar*, cada transferencia queda registrada:
+  1. *Pendiente* → quien paga recibe un recordatorio diario hasta que toca **"Ya transferí"**.
+  2. *Por confirmar* → quien recibe recibe un recordatorio diario hasta que toca **"Confirmar recibido"** o **"No me llegó"**.
   3. *Pagada* → se acaban los recordatorios.
-- Lo que paga o recibe la cuenta común lo gestiona su administrador (Configuración → Reglas del hogar).
+- **Ingresos:** los días 25 y el último de cada mes, a quien aún no registra ingresos del mes.
+- **Recordar ahora:** el administrador puede disparar los recordatorios al momento (a todos o a una persona) desde Configuración → Recordatorios. Ignora el horario de silencio.
 - Se pueden apagar en Configuración → Reglas del hogar → "Recordatorios automáticos".
 
-Las funciones programadas solo corren en el sitio publicado en Netlify (no en la vista previa ni al abrir el HTML local). Para revisar que funcionan: Netlify → Logs → Functions → `recordatorios`.
+Revisión: Netlify → Logs → Functions → `recordatorios`.
+
+## Chat y notificaciones
+- **Chat familiar** (pestaña Chat): conversación de toda la familia y mensajes privados entre dos personas, en tiempo real. Nugget publica en el chat familiar los avisos importantes (costo nuevo, emergencia, préstamo, rechazo, cierre de mes).
+- **Notificaciones al teléfono:** cada persona las activa en Configuración → Notificaciones en el teléfono (puede elegir chat y/o avisos y enviarse una prueba).
+  - **iPhone:** primero *Safari → Compartir → Agregar a pantalla de inicio* y abrir NuggetApp desde ese ícono (iOS 16.4 o superior).
+  - **Android/computador:** basta con aceptar el permiso del navegador.
 
 ## Mantenimiento
 - Supabase gratis **pausa el proyecto tras 7 días sin uso**: usarlo seguido lo evita. Para algo crítico conviene el plan Pro.

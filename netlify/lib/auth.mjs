@@ -34,7 +34,7 @@ export async function requireMember(req) {
 
   // 2) ¿miembro activo? (la RLS solo devuelve filas a miembros)
   const r = await fetch(
-    `${SUPABASE_URL}/rest/v1/miembros?select=id,nombre,email,activo&activo=eq.true`,
+    `${SUPABASE_URL}/rest/v1/miembros?select=id,nombre,email,activo,rol&activo=eq.true`,
     { headers: { apikey: ANON, authorization: `Bearer ${token}` } }
   );
   if (!r.ok) throw httpError(403, 'No autorizado');

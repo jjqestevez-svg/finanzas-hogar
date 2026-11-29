@@ -79,7 +79,14 @@ async function log(objeto_tipo, objeto_id, accion, detalle = null) {
   try { await S.store.insert('historial', { objeto_tipo, objeto_id: objeto_id ? String(objeto_id) : null, accion, detalle, miembro_id: S.yo.id }); }
   catch (e) { console.warn('historial', e.message); }
 }
+const BOT_EVENTOS = {
+  costo_nuevo: ['🧾 Nuevo costo para aprobar: ', 'aprobar'], emergencia: ['🚨 Gasto de emergencia registrado: ', 'costos'],
+  prestamo: ['🤝 Nueva solicitud de préstamo: ', 'prestamos'], rechazo: ['🙀 Se rechazó una propuesta: ', 'aprobar'],
+  cierre: ['✅ Mes cerrado: ', 'balance'], recordatorio: ['⏰ ', 'inicio'],
+};
 function notificar(evento, detalle) {
+  const b = BOT_EVENTOS[evento];
+  if (b) nuggetDice(b[0] + String(detalle || '').slice(0, 300), b[1]);
   if (S.db.ajustes.notificar === false) return;
   S.store.fn('notificar', { body: { evento, detalle } }).catch(() => {});
 }
@@ -133,6 +140,8 @@ async function boot() {
     if (ev === 'PASSWORD_RECOVERY') setTimeout(() => sheetNuevaClave(true), 300);
     if (ev === 'SIGNED_OUT') { S.session = null; vistaLogin(); }
   });
+  registrarSW();
+  leerHash();
   S.rates = await ratesDe(C.hoyISO());
   S.session = await S.store.session();
   if (S.session && Sec.sesionNoRecordadaExpirada(S.session.userId)) { await S.store.logout(); S.session = null; }
@@ -153,6 +162,7 @@ async function entrar() {
   Sec.recordarPerfil({ email: S.yo.email, nombre: S.yo.nombre, color: S.yo.color });
   Sec.iniciarAutobloqueo(S.session.userId, () => vistaBloqueo());
   await procesarTacitos();
+  S.store.suscribirMensajes(onMensaje);
   render();
   if (!Sec.tienePin(S.yo.id) && !Sec.pinOfrecido(S.yo.id)) setTimeout(sheetOfrecerPin, 600);
 }
@@ -346,7 +356,7 @@ async function salir() {
 // ---------------------------------------------------------------------
 const TABS = [
   ['inicio', 'Inicio', I.home], ['ingresos', 'Ingresos', I.wallet], ['costos', 'Costos', I.receipt],
-  ['aprobar', 'Aprobar', I.check], ['balance', 'Balance', I.scale],
+  ['chat', 'Chat', I.chat], ['aprobar', 'Aprobar', I.check], ['balance', 'Balance', I.scale],
 ];
 function pendientesParaMi() {
   const c = S.db.costos.filter((x) => x.estado === 'pendiente' && x.creado_por !== S.yo.id
@@ -363,12 +373,13 @@ function render() {
   if (!S.db) return;
   const pend = pendientesParaMi();
   const vistas = {
-    inicio: vInicio, ingresos: vIngresos, costos: vCostos, aprobar: vAprobar, balance: vBalance, mas: vMas,
+    inicio: vInicio, ingresos: vIngresos, costos: vCostos, chat: vChat, aprobar: vAprobar, balance: vBalance, mas: vMas,
     presupuestos: vPresupuestos, prestamos: vPrestamos, terceros: vTerceros, aportes: vAportes,
     cartola: vCartola, historial: vHistorial, config: vConfig,
   };
   const vista = vistas[S.sub || S.tab] || vInicio;
-  const conMes = !['aprobar', 'mas', 'historial', 'config', 'prestamos'].includes(S.sub || S.tab);
+  const conMes = !['aprobar', 'mas', 'historial', 'config', 'prestamos', 'chat'].includes(S.sub || S.tab);
+  const sinLeer = noLeidos();
   const cerrado = mesCerrado(S.mes);
   $('#app').innerHTML = `
   ${S.store.modo === 'demo' ? '<div class="demo-banner">MODO DEMO · datos de ejemplo en este navegador</div>' : ''}
@@ -382,11 +393,13 @@ function render() {
     <b>${mesLabel(S.mes)}${cerrado ? ' <span class="chip ok">Cerrado</span>' : ''}</b>
     <button class="icon-btn flat" data-a="mes" data-d="1" aria-label="Mes siguiente">${I.right}</button></div>` : ''}
   <main id="main">${vista()}</main>
-  <nav class="nav">${TABS.map(([id, txt, ico]) => `<button data-a="tab" data-t="${id}" class="${S.tab === id && !S.sub ? 'on' : ''}">${ico}<span>${txt}</span>${id === 'aprobar' && pend ? `<span class="badge">${pend}</span>` : ''}</button>`).join('')}</nav>`;
+  <nav class="nav">${TABS.map(([id, txt, ico]) => `<button data-a="tab" data-t="${id}" class="${S.tab === id && !S.sub ? 'on' : ''}">${ico}<span>${txt}</span>${id === 'aprobar' && pend ? `<span class="badge">${pend}</span>` : ''}${id === 'chat' && sinLeer ? `<span class="badge">${sinLeer}</span>` : ''}</button>`).join('')}</nav>`;
   aplicarAnchos();
+  if ((S.sub || S.tab) === 'chat') alAbrirChat();
+  if ($('#push-estado')) pintarEstadoPush();
 }
 const TITULOS = {
-  inicio: 'Inicio', ingresos: 'Ingresos', costos: 'Costos del hogar', aprobar: 'Aprobaciones', balance: 'Balance mensual',
+  inicio: 'Inicio', ingresos: 'Ingresos', costos: 'Costos del hogar', chat: 'Chat familiar', aprobar: 'Aprobaciones', balance: 'Balance mensual',
   mas: 'Más opciones', presupuestos: 'Presupuestos', prestamos: 'Préstamos familiares', terceros: 'Gastos por otro',
   aportes: 'Cuenta común', cartola: 'Cartola y conciliación', historial: 'Historial', config: 'Configuración',
 };
@@ -1264,7 +1277,9 @@ function seccionIntegrantes() {
 function vConfig() {
   const a = S.db.ajustes; const yo = S.yo;
   return `
+  ${seccionNotificaciones()}
   ${seccionIntegrantes()}
+  ${seccionRecordatoriosAdmin()}
   <div class="sec-t"><h2>Mi perfil</h2></div>
   <form class="card" data-form="perfil">
     <label class="f">Nombre<input type="text" name="nombre" maxlength="60" required value="${esc(yo.nombre)}"></label>
@@ -1290,7 +1305,8 @@ function vConfig() {
     <label class="f">Administra la cuenta común<select name="admin">${activos().map((m) => `<option value="${m.id}" ${a.admin_cuenta === m.id ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('')}</select></label>
     <label class="f">Categorías de costos<small>Una por línea</small><textarea name="categorias" rows="6">${esc(categorias().join('\n'))}</textarea></label>
     <label class="switch-row"><span><b>Avisos por correo</b><br><small>Aprobaciones, emergencias, préstamos y cierres</small></span><span class="switch"><input type="checkbox" name="notificar" ${a.notificar !== false ? 'checked' : ''}><span></span></span></label>
-    <label class="switch-row"><span><b>Recordatorios automáticos</b><br><small>Ingresos: días 25 y último del mes. Saldos pendientes: todos los días hasta que se paguen.</small></span><span class="switch"><input type="checkbox" name="recordatorios" ${a.recordatorios !== false ? 'checked' : ''}><span></span></span></label>
+    <label class="f">Insistir con las aprobaciones pendientes cada (horas)<small>Correo y notificación hasta que la persona vote</small><input type="number" name="recordatorio_horas" min="1" max="48" value="${esc(a.recordatorio_horas ?? 6)}"></label>
+    <label class="switch-row"><span><b>Recordatorios automáticos</b><br><small>Aprobaciones cada X horas, saldos pendientes una vez al día, ingresos los días 25 y último del mes.</small></span><span class="switch"><input type="checkbox" name="recordatorios" ${a.recordatorios !== false ? 'checked' : ''}><span></span></span></label>
     <button class="btn block" type="submit">Guardar reglas</button>
   </form>
   <div class="sec-t"><h2>Inteligencia artificial</h2></div>
@@ -1309,6 +1325,219 @@ function vConfig() {
 }
 
 // ---------------------------------------------------------------------
+//  CHAT FAMILIAR (tiempo real) 💬
+// ---------------------------------------------------------------------
+const CONV_FAMILIA = 'familia';
+const convDe = (m) => (m.para ? (m.de === S.yo.id ? m.para : m.de) : CONV_FAMILIA);
+const claveLeido = (conv) => `fh.leido.${S.yo.id}.${conv}`;
+function ultimoLeido(conv) { try { return localStorage.getItem(claveLeido(conv)) || ''; } catch { return ''; } }
+function marcarLeido(conv) {
+  const ult = S.db.mensajes.filter((m) => convDe(m) === conv).map((m) => m.creado).sort().pop();
+  if (ult) try { localStorage.setItem(claveLeido(conv), ult); } catch { /* */ }
+}
+function noLeidos(conv = null) {
+  if (!S.db?.mensajes) return 0;
+  return S.db.mensajes.filter((m) => m.de !== S.yo.id && (!conv || convDe(m) === conv) && m.creado > ultimoLeido(convDe(m))).length;
+}
+const horaMsg = (f) => {
+  const d = new Date(f); const hoy = new Date();
+  return d.toDateString() === hoy.toDateString()
+    ? d.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString('es-CL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+};
+
+function vChat() {
+  S.conv = S.conv || CONV_FAMILIA;
+  const otros = activos().filter((m) => m.id !== S.yo.id);
+  if (S.conv !== CONV_FAMILIA && !otros.some((m) => m.id === S.conv)) S.conv = CONV_FAMILIA;
+  const convs = [[CONV_FAMILIA, '🏠 Familia'], ...otros.map((m) => [m.id, m.nombre])];
+  return `
+  <div class="seg chat-convs">${convs.map(([id, t]) => {
+    const n = noLeidos(id);
+    return `<button class="${S.conv === id ? 'on' : ''}" data-a="conv" data-c="${id}">${esc(t)}${n ? ` <span class="badge-in">${n}</span>` : ''}</button>`;
+  }).join('')}</div>
+  <section class="chat-list" id="chat-list" aria-live="polite">${mensajesHTML()}</section>
+  <form class="chat-input" data-form="chat" autocomplete="off">
+    <input type="text" name="texto" maxlength="1000" required placeholder="${S.conv === CONV_FAMILIA ? 'Escribe a la familia…' : 'Mensaje privado a ' + esc(nombre(S.conv)) + '…'}" enterkeyhint="send">
+    <button class="btn" type="submit" aria-label="Enviar">${I.send}</button>
+  </form>`;
+}
+function mensajesHTML() {
+  const lista = S.db.mensajes.filter((m) => convDe(m) === S.conv).sort((a, b) => String(a.creado).localeCompare(String(b.creado))).slice(-200);
+  if (!lista.length) {
+    return `<div class="empty">${N.nugget('curioso', { tam: 'md', anim: 'ladeo' })}<p>${S.conv === CONV_FAMILIA ? 'Aún no hay mensajes.<br><small>¡Saluda a la familia! Nugget está atento 👀</small>' : 'Conversación privada con ' + esc(nombre(S.conv)) + '.<br><small>Solo ustedes dos pueden leerla 🔒</small>'}</p></div>`;
+  }
+  let dia = '';
+  return lista.map((m) => {
+    const d = new Date(m.creado).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' });
+    const sep = d !== dia ? `<div class="chat-dia"><span>${esc(d)}</span></div>` : '';
+    dia = d;
+    if (m.bot) {
+      return `${sep}<div class="msg bot"><img src="${N.FOTOS.mira}" alt="Nugget" class="msg-av">
+        <div class="burbuja"><b>Nugget 🐾</b><span>${esc(m.texto)}</span>
+        <small>${horaMsg(m.creado)} · vía ${esc(nombre(m.de))}${m.ref_tab ? ` · <a href="#${esc(m.ref_tab)}" class="ver">Ver</a>` : ''}</small></div></div>`;
+    }
+    const mio = m.de === S.yo.id;
+    return `${sep}<div class="msg ${mio ? 'mio' : ''}">${mio ? '' : av(m.de, 'sm msg-av')}
+      <div class="burbuja">${mio || S.conv !== CONV_FAMILIA ? '' : `<b>${esc(nombre(m.de))}</b>`}<span>${esc(m.texto)}</span>
+      <small>${horaMsg(m.creado)}${mio ? ` · <button class="link-btn" data-a="borrarMsg" data-id="${m.id}">borrar</button>` : ''}</small></div></div>`;
+  }).join('');
+}
+function alAbrirChat() {
+  const l = $('#chat-list');
+  if (l) l.scrollTop = l.scrollHeight;
+  requestAnimationFrame(() => { const l2 = $('#chat-list'); if (l2) l2.scrollTop = l2.scrollHeight; window.scrollTo(0, document.body.scrollHeight); });
+  marcarLeido(S.conv || CONV_FAMILIA);
+  document.querySelector('.chat-convs button.on .badge-in')?.remove();
+  const b = document.querySelector('.nav button[data-t=chat] .badge');
+  if (b && !noLeidos()) b.remove();
+}
+function refrescarChat() {
+  const enChat = (S.sub || S.tab) === 'chat';
+  const input = $('form[data-form=chat] input');
+  const texto = input?.value || '';
+  const foco = document.activeElement === input;
+  render();
+  if (enChat) {
+    const i2 = $('form[data-form=chat] input');
+    if (i2) { i2.value = texto; if (foco) i2.focus(); }
+  }
+}
+// Llega un mensaje nuevo por tiempo real
+function onMensaje(nuevo, borrado) {
+  if (!S.db) return;
+  if (borrado) { S.db.mensajes = S.db.mensajes.filter((m) => m.id !== borrado.id); refrescarChat(); return; }
+  if (S.db.mensajes.some((m) => m.id === nuevo.id)) return;
+  S.db.mensajes.push(nuevo);
+  if ($('#sheet-wrap').hidden) refrescarChat();
+  if (nuevo.de !== S.yo.id && (S.sub || S.tab) !== 'chat' && !document.hidden) {
+    toast(`💬 ${nuevo.bot ? 'Nugget' : nombre(nuevo.de)}: ${nuevo.texto.slice(0, 60)}`);
+  }
+}
+async function enviarMensaje(fd) {
+  const texto = String(fd.get('texto') || '').trim().slice(0, 1000);
+  if (!texto) return;
+  const para = S.conv === CONV_FAMILIA ? null : S.conv;
+  const input = $('form[data-form=chat] input');
+  if (input) input.value = '';
+  try {
+    const m = await S.store.insert('mensajes', { de: S.yo.id, para, texto, bot: false });
+    if (!S.db.mensajes.some((x) => x.id === m.id)) S.db.mensajes.push(m);
+    refrescarChat();
+    $('form[data-form=chat] input')?.focus();
+    S.store.fn('notificar', { body: { evento: 'chat', detalle: texto, para } }).catch(() => {});
+  } catch (e) { toast(e.message, true); if (input) input.value = texto; }
+}
+// Avisos automáticos de Nugget en el chat familiar
+function nuggetDice(texto, ref_tab = null) {
+  S.store.insert('mensajes', { de: S.yo.id, para: null, texto: texto.slice(0, 1000), bot: true, ref_tab })
+    .then((m) => { if (S.db && !S.db.mensajes.some((x) => x.id === m.id)) S.db.mensajes.push(m); })
+    .catch(() => {});
+}
+
+// ---------------------------------------------------------------------
+//  NOTIFICACIONES PUSH 🔔
+// ---------------------------------------------------------------------
+const esIOS = () => /iPhone|iPad|iPod/i.test(navigator.userAgent);
+const esStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSoportado = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function registrarSW() {
+  if (!('serviceWorker' in navigator) || !/^https:$|^http:$/.test(location.protocol)) return;
+  if (location.protocol === 'http:' && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.tipo === 'navegar') { location.hash = e.data.hash || ''; leerHash(); render(); }
+  });
+}
+function leerHash() {
+  const h = (location.hash || '').slice(1);
+  if (!h) return;
+  if (h.startsWith('chat')) { S.tab = 'chat'; S.sub = null; S.conv = h.startsWith('chat-') ? h.slice(5) : CONV_FAMILIA; }
+  else if (['inicio', 'ingresos', 'costos', 'aprobar', 'balance'].includes(h)) { S.tab = h; S.sub = null; }
+  else if (h === 'prestamos') { S.sub = 'prestamos'; }
+  history.replaceState(null, '', location.pathname);
+}
+window.addEventListener('hashchange', () => { if (S.db) { leerHash(); render(); scrollTo(0, 0); } });
+function b64aBytes(b64) {
+  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+async function suscripcionActual() {
+  if (!pushSoportado()) return null;
+  const reg = await navigator.serviceWorker.getRegistration('/');
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+async function activarPush() {
+  if (S.store.modo === 'demo') throw new Error('Las notificaciones funcionan en la app publicada, no en el modo demo');
+  if (!pushSoportado()) throw new Error(esIOS() ? 'En iPhone, primero agrega NuggetApp a la pantalla de inicio y ábrela desde ahí' : 'Este navegador no permite notificaciones');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('No diste permiso de notificaciones. Puedes activarlo en los ajustes del navegador o del teléfono.');
+  await navigator.serviceWorker.register('/sw.js');
+  const reg = await navigator.serviceWorker.ready;
+  const { publicKey } = await S.store.fn('push-config');
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(publicKey) });
+  const j = sub.toJSON();
+  await S.store.upsert('push_subs', {
+    miembro_id: S.yo.id, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth,
+    dispositivo: `${esIOS() ? 'iPhone/iPad' : /Android/i.test(navigator.userAgent) ? 'Android' : 'Computador'} · ${new Date().toLocaleDateString('es-CL')}`,
+  }, 'endpoint');
+  await log('push', null, 'Activó las notificaciones en un dispositivo', null);
+}
+async function desactivarPush() {
+  const sub = await suscripcionActual();
+  if (sub) {
+    const fila = S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
+    await sub.unsubscribe().catch(() => {});
+    if (fila) await S.store.remove('push_subs', fila.id);
+  }
+}
+async function pintarEstadoPush() {
+  const el = $('#push-estado');
+  if (!el) return;
+  let html;
+  if (S.store.modo === 'demo') html = `<p class="muted"><small>Disponible en la app publicada (no en modo demo).</small></p>`;
+  else if (esIOS() && !esStandalone()) {
+    html = `<div class="alert warn">${I.info}<span><b>En iPhone primero debes instalar la app:</b><br>1. Abre NuggetApp en <b>Safari</b>.<br>2. Toca <b>Compartir</b> (cuadrado con flecha ↑).<br>3. Elige <b>"Agregar a pantalla de inicio"</b>.<br>4. Abre NuggetApp desde el ícono de Nugget y vuelve aquí.</span></div>`;
+  } else if (!pushSoportado()) html = `<p class="muted"><small>Este navegador no permite notificaciones.</small></p>`;
+  else {
+    const sub = await suscripcionActual().catch(() => null);
+    const fila = sub && S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
+    if (fila && Notification.permission === 'granted') {
+      const p = fila.prefs || {};
+      html = `<p class="pos"><b>✓ Activadas en este dispositivo</b></p>
+      <label class="switch-row"><span>Mensajes del chat</span><span class="switch"><input type="checkbox" data-change="prefPush" data-k="chat" ${p.chat !== false ? 'checked' : ''}><span></span></span></label>
+      <label class="switch-row"><span>Avisos y recordatorios<br><small>Aprobaciones, saldos, emergencias, cierres</small></span><span class="switch"><input type="checkbox" data-change="prefPush" data-k="avisos" ${p.avisos !== false ? 'checked' : ''}><span></span></span></label>
+      <div class="btn-row"><button class="btn sec sm" data-a="probarPush">${I.bell} Enviar prueba</button><button class="btn ghost sm" data-a="desactivarPush">Desactivar</button></div>`;
+    } else if (Notification.permission === 'denied') {
+      html = `<div class="alert bad">${I.alert}<span>Bloqueaste las notificaciones para este sitio. Actívalas en los ajustes del navegador/teléfono y vuelve a intentar.</span></div>`;
+    } else {
+      html = `<p class="muted"><small>Recibe en este teléfono los mensajes del chat y los avisos importantes, aunque la app esté cerrada.</small></p>
+      <button class="btn block" data-a="activarPush">${I.bell} Activar notificaciones</button>`;
+    }
+  }
+  el.innerHTML = html;
+}
+function seccionNotificaciones() {
+  const otros = S.db.push_subs.length;
+  return `<div class="sec-t"><h2>Notificaciones en el teléfono</h2></div>
+  <section class="card">${N.nugget('mira', { tam: 'sm', anim: 'ladeo', clase: 'u-mb8' })}<div id="push-estado"><p class="muted"><small>Revisando…</small></p></div>
+  ${otros > 1 ? `<p class="muted"><small>Tienes notificaciones activas en ${otros} dispositivos.</small></p>` : ''}</section>`;
+}
+function seccionRecordatoriosAdmin() {
+  if (!esAdmin()) return '';
+  return `<div class="sec-t"><h2>Recordatorios</h2><span class="chip pri">Administrador</span></div>
+  <section class="card">
+    <p><small>Nugget insiste por correo${S.db.push_subs ? ' y notificación' : ''} a quien tenga tareas pendientes: aprobaciones cada <b>${S.db.ajustes.recordatorio_horas || 6} horas</b>, saldos una vez al día. No envía nada entre las 22:00 y las 08:00.</small></p>
+    <form data-form="recordarAhora" class="inline u-mt8">
+      <select name="miembro"><option value="">Todos con pendientes</option>${activos().map((m) => `<option value="${m.id}">${esc(m.nombre)}</option>`).join('')}</select>
+      <button class="btn sec" type="submit">${I.bell} Recordar ahora</button>
+    </form>
+  </section>`;
+}
+
+// ---------------------------------------------------------------------
 //  Acciones (delegación de eventos)
 // ---------------------------------------------------------------------
 const A = {
@@ -1323,6 +1552,24 @@ const A = {
   irLogin: () => vistaLogin(),
   revisarAcceso: () => entrar(),
   aprobarAcceso: (el) => resolverAcceso(el.dataset.id, true),
+  conv: (el) => { S.conv = el.dataset.c; render(); },
+  borrarMsg: async (el) => {
+    try { await S.store.remove('mensajes', el.dataset.id); S.db.mensajes = S.db.mensajes.filter((m) => m.id !== el.dataset.id); refrescarChat(); }
+    catch (e) { toast(e.message, true); }
+  },
+  activarPush: async (el) => {
+    el.disabled = true;
+    try { await activarPush(); S.db = await S.store.loadAll(); toast('🔔 ¡Notificaciones activadas!'); await pintarEstadoPush(); }
+    catch (e) { toast(e.message, true); el.disabled = false; }
+  },
+  desactivarPush: async () => {
+    try { await desactivarPush(); S.db = await S.store.loadAll(); toast('Notificaciones desactivadas en este dispositivo'); await pintarEstadoPush(); }
+    catch (e) { toast(e.message, true); }
+  },
+  probarPush: async () => {
+    try { const r = await S.store.fn('notificar', { body: { evento: 'prueba' } }); toast(r?.push ? '📲 Prueba enviada, revisa tu teléfono' : 'No se pudo enviar (¿faltan las claves VAPID en Netlify?)', !r?.push); }
+    catch (e) { toast(e.message, true); }
+  },
   rechazarAcceso: (el) => { if (confirmar(el)) resolverAcceso(el.dataset.id, false); },
   desactivarMiembro: (el) => { if (confirmar(el)) cambiarActivo(el.dataset.id, false); },
   activarMiembro: (el) => cambiarActivo(el.dataset.id, true),
@@ -1433,10 +1680,20 @@ const FORMS = {
     const cats = String(fd.get('categorias')).split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 40);
     const data = { ...S.db.ajustes, regla: fd.get('regla'), considerar_compromisos: fd.get('compromisos') === 'on',
       plazo_dias: Math.min(30, Math.max(1, Number(fd.get('plazo')) || 3)), nombre_cuenta: fd.get('nombre_cuenta').trim(),
-      admin_cuenta: fd.get('admin'), categorias: cats, notificar: fd.get('notificar') === 'on', recordatorios: fd.get('recordatorios') === 'on' };
+      admin_cuenta: fd.get('admin'), categorias: cats, notificar: fd.get('notificar') === 'on', recordatorios: fd.get('recordatorios') === 'on',
+      recordatorio_horas: Math.min(48, Math.max(1, Number(fd.get('recordatorio_horas')) || 6)) };
     await S.store.saveAjustes(data);
     await log('ajustes', null, 'Reglas del hogar actualizadas', { regla: data.regla, plazo: data.plazo_dias });
   }, 'Reglas guardadas'),
+  chat: (fd) => enviarMensaje(fd),
+  recordarAhora: async (fd) => {
+    const btn = $('form[data-form=recordarAhora] button'); if (btn) btn.disabled = true;
+    try {
+      const r = await S.store.fn('recordatorios-ahora', { body: { miembro: fd.get('miembro') || null } });
+      toast(r?.enviados ? `🐾 Nugget envió ${r.enviados} recordatorio${r.enviados === 1 ? '' : 's'}` : 'No hay tareas pendientes para recordar');
+    } catch (e) { toast(e.message, true); }
+    if (btn) btn.disabled = false;
+  },
   ia: (fd) => guardar(async () => {
     await S.store.saveAjustes({ ...S.db.ajustes, proveedor: fd.get('proveedor'), modelo: fd.get('modelo').trim() });
     await log('ajustes', null, `Proveedor de IA: ${fd.get('proveedor')}`, null);
@@ -1459,6 +1716,12 @@ document.addEventListener('change', (e) => {
   const k = e.target.dataset?.change;
   if (k === 'archivo') onArchivo(e.target);
   if (k === 'periodicidad') $('#bloque-periodico')?.classList.toggle('hide', ['mensual', 'unico'].includes(e.target.value));
+  if (k === 'prefPush') (async () => {
+    const sub = await suscripcionActual(); const fila = sub && S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
+    if (!fila) return;
+    const prefs = { ...(fila.prefs || {}), [e.target.dataset.k]: e.target.checked };
+    try { await S.store.update('push_subs', fila.id, { prefs }); fila.prefs = prefs; toast('Preferencia guardada'); } catch (er) { toast(er.message, true); }
+  })();
   if (k === 'autobloqueo') { Sec.setMinutosBloqueo(Number(e.target.value)); Sec.iniciarAutobloqueo(S.yo.id, () => vistaBloqueo()); toast('Bloqueo automático actualizado'); }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheet-wrap').hidden) cerrarSheet(); });

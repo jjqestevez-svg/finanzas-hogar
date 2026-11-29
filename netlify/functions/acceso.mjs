@@ -3,6 +3,7 @@
 //  - accion "resuelta":  un administrador avisa a la persona si fue aprobada o rechazada.
 // Variables: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY, NOTIFY_FROM
 import { json, rateLimit, sameOrigin, env, httpError, claveServicio, remitente } from '../lib/auth.mjs';
+import { enviarPush } from '../lib/servicio.mjs';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -47,13 +48,14 @@ export default async (req) => {
     if (body.accion === 'solicitar') {
       const [sol] = await srv(`solicitudes_acceso?select=nombre,email,mensaje,estado&id=eq.${u.id}`);
       if (!sol || sol.estado !== 'pendiente') throw httpError(400, 'No hay una solicitud pendiente');
-      const admins = await srv('miembros?select=email&rol=eq.admin&activo=eq.true');
+      const admins = await srv('miembros?select=id,email&rol=eq.admin&activo=eq.true');
       if (!admins.length) return json(200, { ok: false, omitido: 'Sin administradores' });
       await correo(admins.map((a) => a.email), 'Nueva solicitud de acceso',
         `<h2 style="color:#ea580c">Nueva solicitud de acceso</h2>
          <p><b>${esc(sol.nombre)}</b> (${esc(sol.email)}) creó una cuenta y pide entrar al hogar.</p>
          ${sol.mensaje ? `<p style="background:#f1f5f9;padding:12px;border-radius:8px">${esc(sol.mensaje)}</p>` : ''}
          <p>Ábrela en la app (pestaña <b>Aprobar</b>) para aprobarla o rechazarla. Si no reconoces a esta persona, recházala.</p>`);
+      await enviarPush(admins.map((a) => a.id), { title: '🐾 Nueva solicitud de acceso', body: `${sol.nombre} (${sol.email}) pide entrar a NuggetApp`, url: '/#aprobar', tag: 'acceso' }, 'avisos').catch(() => {});
       return json(200, { ok: true });
     }
 
@@ -64,6 +66,7 @@ export default async (req) => {
       const [sol] = await srv(`solicitudes_acceso?select=nombre,email,estado&id=eq.${body.id}`);
       if (!sol || sol.estado === 'pendiente') throw httpError(400, 'La solicitud no está resuelta');
       const ok = sol.estado === 'aprobada';
+      if (ok) await enviarPush([body.id], { title: '🐾 ¡Bienvenido/a a NuggetApp!', body: 'Tu acceso fue aprobado. Ya puedes entrar.', url: '/', tag: 'acceso' }, 'avisos').catch(() => {});
       await correo([sol.email], ok ? 'Tu acceso fue aprobado' : 'Tu solicitud de acceso',
         ok ? `<h2 style="color:#ea580c">¡Bienvenido/a, ${esc(sol.nombre)}!</h2><p>Tu acceso fue aprobado. Ya puedes ingresar con tu correo y contraseña.</p>`
           : `<h2 style="color:#ea580c">Hola ${esc(sol.nombre)}</h2><p>Tu solicitud de acceso no fue aprobada. Si crees que es un error, contacta al administrador.</p>`);

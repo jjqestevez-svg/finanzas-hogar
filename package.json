@@ -1,0 +1,9 @@
+{
+  "name": "nuggetapp",
+  "private": true,
+  "description": "NuggetApp · finanzas de la familia Quintana Estévez",
+  "type": "module",
+  "dependencies": {
+    "web-push": "^3.6.7"
+  }
+}

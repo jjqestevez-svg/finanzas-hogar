@@ -4,7 +4,7 @@
 import { uid, mesActual, addMes, hoyISO } from './core.js';
 
 export const TABLAS = ['miembros', 'ajustes', 'ingresos', 'costos', 'pagos', 'votos', 'prestamos',
-  'terceros', 'aportes', 'presupuestos', 'cartolas', 'cierres', 'liquidaciones', 'solicitudes', 'historial'];
+  'terceros', 'aportes', 'presupuestos', 'cartolas', 'cierres', 'liquidaciones', 'solicitudes', 'mensajes', 'push_subs', 'historial'];
 const NOMBRE_SQL = { terceros: 'gastos_terceros', solicitudes: 'solicitudes_acceso' };
 const sqlName = (t) => NOMBRE_SQL[t] || t;
 
@@ -58,6 +58,7 @@ export class SupabaseStore {
     await Promise.all(TABLAS.map(async (t) => {
       let q = this.sb.from(sqlName(t)).select('*');
       if (t === 'historial') q = q.order('creado', { ascending: false }).limit(300);
+      if (t === 'mensajes') q = q.order('creado', { ascending: false }).limit(400);
       const { data, error } = await q;
       if (error) throw new Error(`${t}: ${error.message}`);
       db[t] = data || [];
@@ -74,6 +75,19 @@ export class SupabaseStore {
     const { data, error } = await this.sb.from(sqlName(t)).update(patch).eq('id', id).select().single();
     if (error) throw new Error(error.message);
     return data;
+  }
+  async upsert(t, row, onConflict) {
+    const { data, error } = await this.sb.from(sqlName(t)).upsert(row, { onConflict }).select().single();
+    if (error) throw new Error(error.message);
+    return data;
+  }
+  // Mensajes nuevos en tiempo real (la RLS decide qué ve cada uno)
+  suscribirMensajes(cb) {
+    if (this.canal) this.sb.removeChannel(this.canal);
+    this.canal = this.sb.channel('chat-nugget')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mensajes' }, (p) => cb(p.new))
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'mensajes' }, (p) => cb(null, p.old))
+      .subscribe();
   }
   async remove(t, id) {
     const { error } = await this.sb.from(sqlName(t)).delete().eq('id', id);
@@ -183,6 +197,11 @@ export class DemoStore {
     return structuredClone(r);
   }
   async remove(t, id) { this.db[t] = this.db[t].filter((x) => x.id !== id); this.persist(); }
+  async upsert(t, row, campo) {
+    const ex = this.db[t].find((x) => x[campo] === row[campo]);
+    return ex ? this.update(t, ex.id, row) : this.insert(t, row);
+  }
+  suscribirMensajes() { /* en modo demo no hay tiempo real */ }
   async saveAjustes(data) { this.db.ajustes = data; this.persist(); }
   async totales(mes) {
     const out = {};
@@ -211,6 +230,7 @@ export class DemoStore {
       return { fecha: query?.fecha || hoyISO(), uf: 39650, usd: 940, fuente: 'Valores de ejemplo (modo demo sin servidor)' };
     }
     if (nombre === 'notificar' || nombre === 'acceso') return { ok: false, omitido: 'demo' };
+    if (nombre === 'push-config' || nombre === 'recordatorios-ahora') throw new Error('Disponible solo en la app publicada en Netlify');
     throw new Error('La lectura con IA requiere la app desplegada en Netlify con Supabase');
   }
   reset() { localStorage.removeItem(KEY); Object.keys(localStorage).filter((k) => k.startsWith('fh.file.demo:')).forEach((k) => localStorage.removeItem(k)); }
@@ -306,6 +326,12 @@ function semilla() {
     liquidaciones: [],
     solicitudes: [],
     cuentas: [],
+    mensajes: [
+      { id: uid(), de: B, para: null, texto: '¿Alguien compró arena para los gatos? 🐱', bot: false, ref_tab: null, creado: new Date(Date.now() - 3 * 3600e3).toISOString() },
+      { id: uid(), de: J, para: null, texto: 'Yo la compro mañana 👍', bot: false, ref_tab: null, creado: new Date(Date.now() - 2.5 * 3600e3).toISOString() },
+      { id: uid(), de: P, para: null, texto: 'Pablo propuso el costo "Arreglo calefont" por $145.000. ¡Falta tu voto!', bot: true, ref_tab: 'aprobar', creado: new Date(Date.now() - 2 * 3600e3).toISOString() },
+    ],
+    push_subs: [],
     historial: [{ id: uid(), objeto_tipo: 'sistema', objeto_id: null, accion: 'Datos de ejemplo creados', detalle: null, miembro_id: J, creado: ahora }],
   };
 }

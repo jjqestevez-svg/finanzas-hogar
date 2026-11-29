@@ -584,6 +584,77 @@ revoke all on public.liquidaciones, public.recordatorios_enviados from anon;
 
 revoke all on public.solicitudes_acceso from anon;
 
+-- ---------------------------------------------------------------------
+-- 6c. CHAT FAMILIAR (en tiempo real)
+--     para = null  -> chat de toda la familia
+--     para = uuid  -> mensaje privado entre dos integrantes
+--     bot = true   -> aviso automático firmado por Nugget 🐾
+-- ---------------------------------------------------------------------
+create table if not exists public.mensajes (
+  id        uuid primary key default gen_random_uuid(),
+  de        uuid not null default auth.uid() references public.miembros(id),
+  para      uuid references public.miembros(id),
+  texto     text not null check (char_length(texto) between 1 and 1000),
+  bot       boolean not null default false,
+  ref_tab   text check (ref_tab in ('inicio','ingresos','costos','aprobar','balance','prestamos')),
+  creado    timestamptz not null default now(),
+  check (para is null or para <> de)
+);
+create index if not exists ix_mensajes_creado on public.mensajes(creado desc);
+
+alter table public.mensajes enable row level security;
+drop policy if exists p_msg_sel on public.mensajes;
+create policy p_msg_sel on public.mensajes for select using (
+  public.es_miembro() and (para is null or para = auth.uid() or de = auth.uid()));
+drop policy if exists p_msg_ins on public.mensajes;
+create policy p_msg_ins on public.mensajes for insert with check (
+  public.es_miembro() and de = auth.uid()
+  and (para is null or exists (select 1 from public.miembros m where m.id = para and m.activo)));
+drop policy if exists p_msg_del on public.mensajes;
+create policy p_msg_del on public.mensajes for delete using (de = auth.uid() and not bot);
+
+-- Publicar la tabla en Supabase Realtime (mensajes instantáneos)
+do $$ begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'mensajes') then
+    alter publication supabase_realtime add table public.mensajes;
+  end if;
+exception when undefined_object then null;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 6d. NOTIFICACIONES PUSH: un registro por teléfono/navegador
+-- ---------------------------------------------------------------------
+create table if not exists public.push_subs (
+  id         uuid primary key default gen_random_uuid(),
+  miembro_id uuid not null default auth.uid() references public.miembros(id) on delete cascade,
+  endpoint   text not null unique check (endpoint ~ '^https://'),
+  p256dh     text not null,
+  auth       text not null,
+  prefs      jsonb not null default '{"chat": true, "avisos": true}'::jsonb,
+  dispositivo text check (char_length(dispositivo) <= 120),
+  creado     timestamptz not null default now()
+);
+alter table public.push_subs enable row level security;
+drop policy if exists p_push_all on public.push_subs;
+create policy p_push_all on public.push_subs for all
+  using (miembro_id = auth.uid()) with check (miembro_id = auth.uid() and public.es_miembro());
+
+-- ---------------------------------------------------------------------
+-- 6e. BITÁCORA DE RECORDATORIOS (para insistir cada X horas sin duplicar)
+--     Solo la usan las funciones del servidor (service key).
+-- ---------------------------------------------------------------------
+create table if not exists public.recordatorios_log (
+  id         bigint generated always as identity primary key,
+  miembro_id uuid not null references public.miembros(id) on delete cascade,
+  tipo       text not null,
+  detalle    jsonb,
+  creado     timestamptz not null default now()
+);
+create index if not exists ix_reclog on public.recordatorios_log(miembro_id, tipo, creado desc);
+alter table public.recordatorios_log enable row level security;  -- sin políticas: nadie desde la app
+
+revoke all on public.mensajes, public.push_subs, public.recordatorios_log from anon;
+
 -- =====================================================================
 -- 7. PRIMER ADMINISTRADOR (se ejecuta UNA sola vez, en otra query)
 --    1) Crea tu usuario en Authentication > Users > "Add user"

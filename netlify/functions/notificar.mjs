@@ -1,51 +1,65 @@
-// Envío de correos a los demás miembros (aprobaciones, emergencias, préstamos, cierres).
-// Usa Resend (https://resend.com). Variables: RESEND_API_KEY, NOTIFY_FROM
-// Ej.: NOTIFY_FROM="NuggetApp <avisos@hogar.vortylix.cl>" (el nombre visible siempre se muestra como NuggetApp)
-import { json, requireMember, rateLimit, sameOrigin, env, httpError, remitente } from '../lib/auth.mjs';
+// Avisos a los demás integrantes:
+//  - Eventos (costo nuevo, emergencia, préstamo, rechazo, cierre…): correo + notificación push
+//  - Chat: solo notificación push (al grupo o al destinatario del mensaje privado)
+//  - Prueba: notificación push de prueba al propio usuario
+// Variables: RESEND_API_KEY, NOTIFY_FROM (correo) · VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, SUPABASE_SERVICE_ROLE_KEY (push)
+import { json, requireMember, rateLimit, sameOrigin, httpError } from '../lib/auth.mjs';
+import { enviarCorreo, enviarPush, pushListo, esc } from '../lib/servicio.mjs';
 
 const EVENTOS = {
-  costo_nuevo: 'Nuevo costo esperando tu aprobación',
-  emergencia: 'Se registró un gasto de emergencia',
-  prestamo: 'Solicitud de préstamo familiar',
-  rechazo: 'Una solicitud fue rechazada y quedó en discusión',
-  cierre: 'Se cerró el balance del mes',
-  recordatorio: 'Recordatorio de NuggetApp',
+  costo_nuevo: ['Nuevo costo esperando tu aprobación', '/#aprobar'],
+  emergencia: ['Se registró un gasto de emergencia', '/#costos'],
+  prestamo: ['Solicitud de préstamo familiar', '/#aprobar'],
+  rechazo: ['Una solicitud fue rechazada y quedó en discusión', '/#aprobar'],
+  cierre: ['Se cerró el balance del mes', '/#balance'],
+  recordatorio: ['Recordatorio de NuggetApp', '/'],
 };
-
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export default async (req) => {
   try {
     if (req.method !== 'POST') return json(405, { error: 'Método no permitido' });
     sameOrigin(req);
     const { yo, miembros } = await requireMember(req);
-    rateLimit(`mail:${yo.id}`, 30, 60 * 60 * 1000);
-
-    const key = env('RESEND_API_KEY');
-    const from = env('NOTIFY_FROM');
-    if (!key || !from) return json(200, { ok: false, omitido: 'Correo no configurado' });
-
     const body = await req.json().catch(() => null);
-    if (!body || !EVENTOS[body.evento]) throw httpError(400, 'Evento inválido');
+    if (!body) throw httpError(400, 'Solicitud inválida');
     const detalle = String(body.detalle || '').slice(0, 600);
-    const destinatarios = miembros.filter((m) => m.id !== yo.id).map((m) => m.email);
-    if (!destinatarios.length) return json(200, { ok: true, enviados: 0 });
 
-    const sitio = env('URL');
-    const html = `<div style="font-family:Arial,sans-serif;max-width:520px">
-      <h2 style="color:#ea580c">${esc(EVENTOS[body.evento])}</h2>
-      <p><b>${esc(yo.nombre)}</b> escribió:</p>
-      <p style="background:#f1f5f9;padding:12px;border-radius:8px">${esc(detalle)}</p>
-      ${sitio ? `<p><a href="${esc(sitio)}">Abrir NuggetApp 🐾</a></p>` : ''}
-      <p style="color:#64748b;font-size:12px">Correo automático. No respondas a este mensaje.</p></div>`;
+    // --- Notificación de prueba a mí mismo ---
+    if (body.evento === 'prueba') {
+      rateLimit(`prueba:${yo.id}`, 10, 60 * 60 * 1000);
+      if (!pushListo()) throw httpError(503, 'Faltan las claves VAPID en Netlify');
+      const n = await enviarPush([yo.id], { title: '🐾 ¡Miau! Notificaciones activadas', body: `Hola ${yo.nombre}, así te avisará Nugget cuando pase algo en NuggetApp.`, url: '/', tag: 'prueba' }, 'avisos');
+      return json(200, { ok: true, push: n });
+    }
 
-    const r = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ from: remitente(), to: destinatarios, subject: `NuggetApp · ${EVENTOS[body.evento]}`, html }),
-    });
-    if (!r.ok) throw httpError(502, 'No se pudo enviar el correo');
-    return json(200, { ok: true, enviados: destinatarios.length });
+    // --- Mensaje de chat: solo push ---
+    if (body.evento === 'chat') {
+      rateLimit(`chat:${yo.id}`, 300, 60 * 60 * 1000);
+      const para = body.para && miembros.some((m) => m.id === body.para) ? body.para : null;
+      const dest = para ? [para] : miembros.filter((m) => m.id !== yo.id).map((m) => m.id);
+      const n = await enviarPush(dest, {
+        title: para ? `💬 ${yo.nombre} (privado)` : `💬 ${yo.nombre} en la familia`,
+        body: detalle || 'Nuevo mensaje', url: para ? `/#chat-${yo.id}` : '/#chat', tag: para ? `chat-${yo.id}` : 'chat-familia',
+      }, 'chat');
+      return json(200, { ok: true, push: n });
+    }
+
+    // --- Eventos: correo + push ---
+    if (!EVENTOS[body.evento]) throw httpError(400, 'Evento inválido');
+    rateLimit(`mail:${yo.id}`, 30, 60 * 60 * 1000);
+    const [titulo, url] = EVENTOS[body.evento];
+    const otros = miembros.filter((m) => m.id !== yo.id);
+    let correo = false; let push = 0;
+    try {
+      correo = await enviarCorreo(otros.map((m) => m.email), titulo,
+        `<h2 style="color:#ea580c">${esc(titulo)}</h2>
+         <p><b>${esc(yo.nombre)}</b> escribió:</p>
+         <p style="background:#fff7ed;padding:12px;border-radius:8px">${esc(detalle)}</p>`);
+    } catch (e) { console.error('correo', e.message); }
+    try {
+      push = await enviarPush(otros.map((m) => m.id), { title: `🐾 ${titulo}`, body: detalle, url, tag: body.evento }, 'avisos');
+    } catch (e) { console.error('push', e.message); }
+    return json(200, { ok: true, correo, push });
   } catch (e) {
     return json(e.status || 500, { error: e.status ? e.message : 'Error interno' });
   }

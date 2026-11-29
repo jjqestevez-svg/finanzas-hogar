@@ -470,6 +470,8 @@
     "cierres",
     "liquidaciones",
     "solicitudes",
+    "mensajes",
+    "push_subs",
     "historial"
   ];
   var NOMBRE_SQL = { terceros: "gastos_terceros", solicitudes: "solicitudes_acceso" };
@@ -525,6 +527,7 @@
       await Promise.all(TABLAS.map(async (t) => {
         let q = this.sb.from(sqlName(t)).select("*");
         if (t === "historial") q = q.order("creado", { ascending: false }).limit(300);
+        if (t === "mensajes") q = q.order("creado", { ascending: false }).limit(400);
         const { data, error } = await q;
         if (error) throw new Error(`${t}: ${error.message}`);
         db[t] = data || [];
@@ -541,6 +544,16 @@
       const { data, error } = await this.sb.from(sqlName(t)).update(patch).eq("id", id).select().single();
       if (error) throw new Error(error.message);
       return data;
+    }
+    async upsert(t, row, onConflict) {
+      const { data, error } = await this.sb.from(sqlName(t)).upsert(row, { onConflict }).select().single();
+      if (error) throw new Error(error.message);
+      return data;
+    }
+    // Mensajes nuevos en tiempo real (la RLS decide qué ve cada uno)
+    suscribirMensajes(cb) {
+      if (this.canal) this.sb.removeChannel(this.canal);
+      this.canal = this.sb.channel("chat-nugget").on("postgres_changes", { event: "INSERT", schema: "public", table: "mensajes" }, (p) => cb(p.new)).on("postgres_changes", { event: "DELETE", schema: "public", table: "mensajes" }, (p) => cb(null, p.old)).subscribe();
     }
     async remove(t, id) {
       const { error } = await this.sb.from(sqlName(t)).delete().eq("id", id);
@@ -677,6 +690,12 @@
       this.db[t] = this.db[t].filter((x) => x.id !== id);
       this.persist();
     }
+    async upsert(t, row, campo) {
+      const ex = this.db[t].find((x) => x[campo] === row[campo]);
+      return ex ? this.update(t, ex.id, row) : this.insert(t, row);
+    }
+    suscribirMensajes() {
+    }
     async saveAjustes(data) {
       this.db.ajustes = data;
       this.persist();
@@ -716,6 +735,7 @@
         return { fecha: query?.fecha || hoyISO(), uf: 39650, usd: 940, fuente: "Valores de ejemplo (modo demo sin servidor)" };
       }
       if (nombre2 === "notificar" || nombre2 === "acceso") return { ok: false, omitido: "demo" };
+      if (nombre2 === "push-config" || nombre2 === "recordatorios-ahora") throw new Error("Disponible solo en la app publicada en Netlify");
       throw new Error("La lectura con IA requiere la app desplegada en Netlify con Supabase");
     }
     reset() {
@@ -864,6 +884,12 @@
       liquidaciones: [],
       solicitudes: [],
       cuentas: [],
+      mensajes: [
+        { id: uid(), de: B, para: null, texto: "\xBFAlguien compr\xF3 arena para los gatos? \u{1F431}", bot: false, ref_tab: null, creado: new Date(Date.now() - 3 * 36e5).toISOString() },
+        { id: uid(), de: J, para: null, texto: "Yo la compro ma\xF1ana \u{1F44D}", bot: false, ref_tab: null, creado: new Date(Date.now() - 2.5 * 36e5).toISOString() },
+        { id: uid(), de: P, para: null, texto: 'Pablo propuso el costo "Arreglo calefont" por $145.000. \xA1Falta tu voto!', bot: true, ref_tab: "aprobar", creado: new Date(Date.now() - 2 * 36e5).toISOString() }
+      ],
+      push_subs: [],
       historial: [{ id: uid(), objeto_tipo: "sistema", objeto_id: null, accion: "Datos de ejemplo creados", detalle: null, miembro_id: J, creado: ahora }]
     };
   }
@@ -896,6 +922,9 @@
     target: s('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'),
     clock: s('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
     gear: s('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+    chat: s('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>'),
+    bell: s('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
+    send: s('<path d="M4 12 20 4l-6 16-3-7z"/><path d="m11 13 9-9"/>'),
     edit: s('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m14 6 4 4"/>')
   };
 
@@ -1276,7 +1305,17 @@
       console.warn("historial", e.message);
     }
   }
+  var BOT_EVENTOS = {
+    costo_nuevo: ["\u{1F9FE} Nuevo costo para aprobar: ", "aprobar"],
+    emergencia: ["\u{1F6A8} Gasto de emergencia registrado: ", "costos"],
+    prestamo: ["\u{1F91D} Nueva solicitud de pr\xE9stamo: ", "prestamos"],
+    rechazo: ["\u{1F640} Se rechaz\xF3 una propuesta: ", "aprobar"],
+    cierre: ["\u2705 Mes cerrado: ", "balance"],
+    recordatorio: ["\u23F0 ", "inicio"]
+  };
   function notificar(evento, detalle) {
+    const b = BOT_EVENTOS[evento];
+    if (b) nuggetDice(b[0] + String(detalle || "").slice(0, 300), b[1]);
     if (S.db.ajustes.notificar === false) return;
     S.store.fn("notificar", { body: { evento, detalle } }).catch(() => {
     });
@@ -1341,6 +1380,8 @@
         vistaLogin();
       }
     });
+    registrarSW();
+    leerHash();
     S.rates = await ratesDe(hoyISO());
     S.session = await S.store.session();
     if (S.session && sesionNoRecordadaExpirada(S.session.userId)) {
@@ -1363,6 +1404,7 @@
     recordarPerfil({ email: S.yo.email, nombre: S.yo.nombre, color: S.yo.color });
     iniciarAutobloqueo(S.session.userId, () => vistaBloqueo());
     await procesarTacitos();
+    S.store.suscribirMensajes(onMensaje);
     render();
     if (!tienePin(S.yo.id) && !pinOfrecido(S.yo.id)) setTimeout(sheetOfrecerPin, 600);
   }
@@ -1569,6 +1611,7 @@
     ["inicio", "Inicio", I.home],
     ["ingresos", "Ingresos", I.wallet],
     ["costos", "Costos", I.receipt],
+    ["chat", "Chat", I.chat],
     ["aprobar", "Aprobar", I.check],
     ["balance", "Balance", I.scale]
   ];
@@ -1585,6 +1628,7 @@
       inicio: vInicio,
       ingresos: vIngresos,
       costos: vCostos,
+      chat: vChat,
       aprobar: vAprobar,
       balance: vBalance,
       mas: vMas,
@@ -1597,7 +1641,8 @@
       config: vConfig
     };
     const vista = vistas[S.sub || S.tab] || vInicio;
-    const conMes = !["aprobar", "mas", "historial", "config", "prestamos"].includes(S.sub || S.tab);
+    const conMes = !["aprobar", "mas", "historial", "config", "prestamos", "chat"].includes(S.sub || S.tab);
+    const sinLeer = noLeidos();
     const cerrado = mesCerrado(S.mes);
     $("#app").innerHTML = `
   ${S.store.modo === "demo" ? '<div class="demo-banner">MODO DEMO \xB7 datos de ejemplo en este navegador</div>' : ""}
@@ -1611,13 +1656,16 @@
     <b>${mesLabel2(S.mes)}${cerrado ? ' <span class="chip ok">Cerrado</span>' : ""}</b>
     <button class="icon-btn flat" data-a="mes" data-d="1" aria-label="Mes siguiente">${I.right}</button></div>` : ""}
   <main id="main">${vista()}</main>
-  <nav class="nav">${TABS.map(([id, txt, ico]) => `<button data-a="tab" data-t="${id}" class="${S.tab === id && !S.sub ? "on" : ""}">${ico}<span>${txt}</span>${id === "aprobar" && pend ? `<span class="badge">${pend}</span>` : ""}</button>`).join("")}</nav>`;
+  <nav class="nav">${TABS.map(([id, txt, ico]) => `<button data-a="tab" data-t="${id}" class="${S.tab === id && !S.sub ? "on" : ""}">${ico}<span>${txt}</span>${id === "aprobar" && pend ? `<span class="badge">${pend}</span>` : ""}${id === "chat" && sinLeer ? `<span class="badge">${sinLeer}</span>` : ""}</button>`).join("")}</nav>`;
     aplicarAnchos();
+    if ((S.sub || S.tab) === "chat") alAbrirChat();
+    if ($("#push-estado")) pintarEstadoPush();
   }
   var TITULOS = {
     inicio: "Inicio",
     ingresos: "Ingresos",
     costos: "Costos del hogar",
+    chat: "Chat familiar",
     aprobar: "Aprobaciones",
     balance: "Balance mensual",
     mas: "M\xE1s opciones",
@@ -2524,7 +2572,9 @@
     const a = S.db.ajustes;
     const yo = S.yo;
     return `
+  ${seccionNotificaciones()}
   ${seccionIntegrantes()}
+  ${seccionRecordatoriosAdmin()}
   <div class="sec-t"><h2>Mi perfil</h2></div>
   <form class="card" data-form="perfil">
     <label class="f">Nombre<input type="text" name="nombre" maxlength="60" required value="${esc2(yo.nombre)}"></label>
@@ -2550,7 +2600,8 @@
     <label class="f">Administra la cuenta com\xFAn<select name="admin">${activos().map((m) => `<option value="${m.id}" ${a.admin_cuenta === m.id ? "selected" : ""}>${esc2(m.nombre)}</option>`).join("")}</select></label>
     <label class="f">Categor\xEDas de costos<small>Una por l\xEDnea</small><textarea name="categorias" rows="6">${esc2(categorias().join("\n"))}</textarea></label>
     <label class="switch-row"><span><b>Avisos por correo</b><br><small>Aprobaciones, emergencias, pr\xE9stamos y cierres</small></span><span class="switch"><input type="checkbox" name="notificar" ${a.notificar !== false ? "checked" : ""}><span></span></span></label>
-    <label class="switch-row"><span><b>Recordatorios autom\xE1ticos</b><br><small>Ingresos: d\xEDas 25 y \xFAltimo del mes. Saldos pendientes: todos los d\xEDas hasta que se paguen.</small></span><span class="switch"><input type="checkbox" name="recordatorios" ${a.recordatorios !== false ? "checked" : ""}><span></span></span></label>
+    <label class="f">Insistir con las aprobaciones pendientes cada (horas)<small>Correo y notificaci\xF3n hasta que la persona vote</small><input type="number" name="recordatorio_horas" min="1" max="48" value="${esc2(a.recordatorio_horas ?? 6)}"></label>
+    <label class="switch-row"><span><b>Recordatorios autom\xE1ticos</b><br><small>Aprobaciones cada X horas, saldos pendientes una vez al d\xEDa, ingresos los d\xEDas 25 y \xFAltimo del mes.</small></span><span class="switch"><input type="checkbox" name="recordatorios" ${a.recordatorios !== false ? "checked" : ""}><span></span></span></label>
     <button class="btn block" type="submit">Guardar reglas</button>
   </form>
   <div class="sec-t"><h2>Inteligencia artificial</h2></div>
@@ -2565,6 +2616,254 @@
     <p><small>Modo: <b>${S.store.modo === "demo" ? "Demo (este navegador)" : "Supabase (nube)"}</b></small></p>
     <button class="btn sec block" data-a="exportar">Descargar respaldo (JSON)</button>
     ${S.store.modo === "demo" ? '<button class="btn ghost block" data-a="resetDemo">Reiniciar datos de ejemplo</button>' : ""}
+  </section>`;
+  }
+  var CONV_FAMILIA = "familia";
+  var convDe = (m) => m.para ? m.de === S.yo.id ? m.para : m.de : CONV_FAMILIA;
+  var claveLeido = (conv) => `fh.leido.${S.yo.id}.${conv}`;
+  function ultimoLeido(conv) {
+    try {
+      return localStorage.getItem(claveLeido(conv)) || "";
+    } catch {
+      return "";
+    }
+  }
+  function marcarLeido(conv) {
+    const ult = S.db.mensajes.filter((m) => convDe(m) === conv).map((m) => m.creado).sort().pop();
+    if (ult) try {
+      localStorage.setItem(claveLeido(conv), ult);
+    } catch {
+    }
+  }
+  function noLeidos(conv = null) {
+    if (!S.db?.mensajes) return 0;
+    return S.db.mensajes.filter((m) => m.de !== S.yo.id && (!conv || convDe(m) === conv) && m.creado > ultimoLeido(convDe(m))).length;
+  }
+  var horaMsg = (f) => {
+    const d = new Date(f);
+    const hoy = /* @__PURE__ */ new Date();
+    return d.toDateString() === hoy.toDateString() ? d.toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" }) : d.toLocaleString("es-CL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  };
+  function vChat() {
+    S.conv = S.conv || CONV_FAMILIA;
+    const otros = activos().filter((m) => m.id !== S.yo.id);
+    if (S.conv !== CONV_FAMILIA && !otros.some((m) => m.id === S.conv)) S.conv = CONV_FAMILIA;
+    const convs = [[CONV_FAMILIA, "\u{1F3E0} Familia"], ...otros.map((m) => [m.id, m.nombre])];
+    return `
+  <div class="seg chat-convs">${convs.map(([id, t]) => {
+      const n = noLeidos(id);
+      return `<button class="${S.conv === id ? "on" : ""}" data-a="conv" data-c="${id}">${esc2(t)}${n ? ` <span class="badge-in">${n}</span>` : ""}</button>`;
+    }).join("")}</div>
+  <section class="chat-list" id="chat-list" aria-live="polite">${mensajesHTML()}</section>
+  <form class="chat-input" data-form="chat" autocomplete="off">
+    <input type="text" name="texto" maxlength="1000" required placeholder="${S.conv === CONV_FAMILIA ? "Escribe a la familia\u2026" : "Mensaje privado a " + esc2(nombre(S.conv)) + "\u2026"}" enterkeyhint="send">
+    <button class="btn" type="submit" aria-label="Enviar">${I.send}</button>
+  </form>`;
+  }
+  function mensajesHTML() {
+    const lista = S.db.mensajes.filter((m) => convDe(m) === S.conv).sort((a, b) => String(a.creado).localeCompare(String(b.creado))).slice(-200);
+    if (!lista.length) {
+      return `<div class="empty">${nugget("curioso", { tam: "md", anim: "ladeo" })}<p>${S.conv === CONV_FAMILIA ? "A\xFAn no hay mensajes.<br><small>\xA1Saluda a la familia! Nugget est\xE1 atento \u{1F440}</small>" : "Conversaci\xF3n privada con " + esc2(nombre(S.conv)) + ".<br><small>Solo ustedes dos pueden leerla \u{1F512}</small>"}</p></div>`;
+    }
+    let dia = "";
+    return lista.map((m) => {
+      const d = new Date(m.creado).toLocaleDateString("es-CL", { weekday: "long", day: "numeric", month: "long" });
+      const sep = d !== dia ? `<div class="chat-dia"><span>${esc2(d)}</span></div>` : "";
+      dia = d;
+      if (m.bot) {
+        return `${sep}<div class="msg bot"><img src="${FOTOS.mira}" alt="Nugget" class="msg-av">
+        <div class="burbuja"><b>Nugget \u{1F43E}</b><span>${esc2(m.texto)}</span>
+        <small>${horaMsg(m.creado)} \xB7 v\xEDa ${esc2(nombre(m.de))}${m.ref_tab ? ` \xB7 <a href="#${esc2(m.ref_tab)}" class="ver">Ver</a>` : ""}</small></div></div>`;
+      }
+      const mio = m.de === S.yo.id;
+      return `${sep}<div class="msg ${mio ? "mio" : ""}">${mio ? "" : av(m.de, "sm msg-av")}
+      <div class="burbuja">${mio || S.conv !== CONV_FAMILIA ? "" : `<b>${esc2(nombre(m.de))}</b>`}<span>${esc2(m.texto)}</span>
+      <small>${horaMsg(m.creado)}${mio ? ` \xB7 <button class="link-btn" data-a="borrarMsg" data-id="${m.id}">borrar</button>` : ""}</small></div></div>`;
+    }).join("");
+  }
+  function alAbrirChat() {
+    const l = $("#chat-list");
+    if (l) l.scrollTop = l.scrollHeight;
+    requestAnimationFrame(() => {
+      const l2 = $("#chat-list");
+      if (l2) l2.scrollTop = l2.scrollHeight;
+      window.scrollTo(0, document.body.scrollHeight);
+    });
+    marcarLeido(S.conv || CONV_FAMILIA);
+    document.querySelector(".chat-convs button.on .badge-in")?.remove();
+    const b = document.querySelector(".nav button[data-t=chat] .badge");
+    if (b && !noLeidos()) b.remove();
+  }
+  function refrescarChat() {
+    const enChat = (S.sub || S.tab) === "chat";
+    const input = $("form[data-form=chat] input");
+    const texto = input?.value || "";
+    const foco = document.activeElement === input;
+    render();
+    if (enChat) {
+      const i2 = $("form[data-form=chat] input");
+      if (i2) {
+        i2.value = texto;
+        if (foco) i2.focus();
+      }
+    }
+  }
+  function onMensaje(nuevo, borrado) {
+    if (!S.db) return;
+    if (borrado) {
+      S.db.mensajes = S.db.mensajes.filter((m) => m.id !== borrado.id);
+      refrescarChat();
+      return;
+    }
+    if (S.db.mensajes.some((m) => m.id === nuevo.id)) return;
+    S.db.mensajes.push(nuevo);
+    if ($("#sheet-wrap").hidden) refrescarChat();
+    if (nuevo.de !== S.yo.id && (S.sub || S.tab) !== "chat" && !document.hidden) {
+      toast(`\u{1F4AC} ${nuevo.bot ? "Nugget" : nombre(nuevo.de)}: ${nuevo.texto.slice(0, 60)}`);
+    }
+  }
+  async function enviarMensaje(fd) {
+    const texto = String(fd.get("texto") || "").trim().slice(0, 1e3);
+    if (!texto) return;
+    const para = S.conv === CONV_FAMILIA ? null : S.conv;
+    const input = $("form[data-form=chat] input");
+    if (input) input.value = "";
+    try {
+      const m = await S.store.insert("mensajes", { de: S.yo.id, para, texto, bot: false });
+      if (!S.db.mensajes.some((x) => x.id === m.id)) S.db.mensajes.push(m);
+      refrescarChat();
+      $("form[data-form=chat] input")?.focus();
+      S.store.fn("notificar", { body: { evento: "chat", detalle: texto, para } }).catch(() => {
+      });
+    } catch (e) {
+      toast(e.message, true);
+      if (input) input.value = texto;
+    }
+  }
+  function nuggetDice(texto, ref_tab = null) {
+    S.store.insert("mensajes", { de: S.yo.id, para: null, texto: texto.slice(0, 1e3), bot: true, ref_tab }).then((m) => {
+      if (S.db && !S.db.mensajes.some((x) => x.id === m.id)) S.db.mensajes.push(m);
+    }).catch(() => {
+    });
+  }
+  var esIOS = () => /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  var esStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+  var pushSoportado = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  function registrarSW() {
+    if (!("serviceWorker" in navigator) || !/^https:$|^http:$/.test(location.protocol)) return;
+    if (location.protocol === "http:" && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
+    navigator.serviceWorker.register("/sw.js").catch(() => {
+    });
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (e.data?.tipo === "navegar") {
+        location.hash = e.data.hash || "";
+        leerHash();
+        render();
+      }
+    });
+  }
+  function leerHash() {
+    const h = (location.hash || "").slice(1);
+    if (!h) return;
+    if (h.startsWith("chat")) {
+      S.tab = "chat";
+      S.sub = null;
+      S.conv = h.startsWith("chat-") ? h.slice(5) : CONV_FAMILIA;
+    } else if (["inicio", "ingresos", "costos", "aprobar", "balance"].includes(h)) {
+      S.tab = h;
+      S.sub = null;
+    } else if (h === "prestamos") {
+      S.sub = "prestamos";
+    }
+    history.replaceState(null, "", location.pathname);
+  }
+  window.addEventListener("hashchange", () => {
+    if (S.db) {
+      leerHash();
+      render();
+      scrollTo(0, 0);
+    }
+  });
+  function b64aBytes(b642) {
+    const pad = "=".repeat((4 - b642.length % 4) % 4);
+    const raw = atob((b642 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  }
+  async function suscripcionActual() {
+    if (!pushSoportado()) return null;
+    const reg = await navigator.serviceWorker.getRegistration("/");
+    return reg ? reg.pushManager.getSubscription() : null;
+  }
+  async function activarPush() {
+    if (S.store.modo === "demo") throw new Error("Las notificaciones funcionan en la app publicada, no en el modo demo");
+    if (!pushSoportado()) throw new Error(esIOS() ? "En iPhone, primero agrega NuggetApp a la pantalla de inicio y \xE1brela desde ah\xED" : "Este navegador no permite notificaciones");
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") throw new Error("No diste permiso de notificaciones. Puedes activarlo en los ajustes del navegador o del tel\xE9fono.");
+    await navigator.serviceWorker.register("/sw.js");
+    const reg = await navigator.serviceWorker.ready;
+    const { publicKey } = await S.store.fn("push-config");
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64aBytes(publicKey) });
+    const j = sub.toJSON();
+    await S.store.upsert("push_subs", {
+      miembro_id: S.yo.id,
+      endpoint: j.endpoint,
+      p256dh: j.keys.p256dh,
+      auth: j.keys.auth,
+      dispositivo: `${esIOS() ? "iPhone/iPad" : /Android/i.test(navigator.userAgent) ? "Android" : "Computador"} \xB7 ${(/* @__PURE__ */ new Date()).toLocaleDateString("es-CL")}`
+    }, "endpoint");
+    await log("push", null, "Activ\xF3 las notificaciones en un dispositivo", null);
+  }
+  async function desactivarPush() {
+    const sub = await suscripcionActual();
+    if (sub) {
+      const fila = S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
+      await sub.unsubscribe().catch(() => {
+      });
+      if (fila) await S.store.remove("push_subs", fila.id);
+    }
+  }
+  async function pintarEstadoPush() {
+    const el = $("#push-estado");
+    if (!el) return;
+    let html;
+    if (S.store.modo === "demo") html = `<p class="muted"><small>Disponible en la app publicada (no en modo demo).</small></p>`;
+    else if (esIOS() && !esStandalone()) {
+      html = `<div class="alert warn">${I.info}<span><b>En iPhone primero debes instalar la app:</b><br>1. Abre NuggetApp en <b>Safari</b>.<br>2. Toca <b>Compartir</b> (cuadrado con flecha \u2191).<br>3. Elige <b>"Agregar a pantalla de inicio"</b>.<br>4. Abre NuggetApp desde el \xEDcono de Nugget y vuelve aqu\xED.</span></div>`;
+    } else if (!pushSoportado()) html = `<p class="muted"><small>Este navegador no permite notificaciones.</small></p>`;
+    else {
+      const sub = await suscripcionActual().catch(() => null);
+      const fila = sub && S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
+      if (fila && Notification.permission === "granted") {
+        const p = fila.prefs || {};
+        html = `<p class="pos"><b>\u2713 Activadas en este dispositivo</b></p>
+      <label class="switch-row"><span>Mensajes del chat</span><span class="switch"><input type="checkbox" data-change="prefPush" data-k="chat" ${p.chat !== false ? "checked" : ""}><span></span></span></label>
+      <label class="switch-row"><span>Avisos y recordatorios<br><small>Aprobaciones, saldos, emergencias, cierres</small></span><span class="switch"><input type="checkbox" data-change="prefPush" data-k="avisos" ${p.avisos !== false ? "checked" : ""}><span></span></span></label>
+      <div class="btn-row"><button class="btn sec sm" data-a="probarPush">${I.bell} Enviar prueba</button><button class="btn ghost sm" data-a="desactivarPush">Desactivar</button></div>`;
+      } else if (Notification.permission === "denied") {
+        html = `<div class="alert bad">${I.alert}<span>Bloqueaste las notificaciones para este sitio. Act\xEDvalas en los ajustes del navegador/tel\xE9fono y vuelve a intentar.</span></div>`;
+      } else {
+        html = `<p class="muted"><small>Recibe en este tel\xE9fono los mensajes del chat y los avisos importantes, aunque la app est\xE9 cerrada.</small></p>
+      <button class="btn block" data-a="activarPush">${I.bell} Activar notificaciones</button>`;
+      }
+    }
+    el.innerHTML = html;
+  }
+  function seccionNotificaciones() {
+    const otros = S.db.push_subs.length;
+    return `<div class="sec-t"><h2>Notificaciones en el tel\xE9fono</h2></div>
+  <section class="card">${nugget("mira", { tam: "sm", anim: "ladeo", clase: "u-mb8" })}<div id="push-estado"><p class="muted"><small>Revisando\u2026</small></p></div>
+  ${otros > 1 ? `<p class="muted"><small>Tienes notificaciones activas en ${otros} dispositivos.</small></p>` : ""}</section>`;
+  }
+  function seccionRecordatoriosAdmin() {
+    if (!esAdmin()) return "";
+    return `<div class="sec-t"><h2>Recordatorios</h2><span class="chip pri">Administrador</span></div>
+  <section class="card">
+    <p><small>Nugget insiste por correo${S.db.push_subs ? " y notificaci\xF3n" : ""} a quien tenga tareas pendientes: aprobaciones cada <b>${S.db.ajustes.recordatorio_horas || 6} horas</b>, saldos una vez al d\xEDa. No env\xEDa nada entre las 22:00 y las 08:00.</small></p>
+    <form data-form="recordarAhora" class="inline u-mt8">
+      <select name="miembro"><option value="">Todos con pendientes</option>${activos().map((m) => `<option value="${m.id}">${esc2(m.nombre)}</option>`).join("")}</select>
+      <button class="btn sec" type="submit">${I.bell} Recordar ahora</button>
+    </form>
   </section>`;
   }
   var A = {
@@ -2598,6 +2897,49 @@
     irLogin: () => vistaLogin(),
     revisarAcceso: () => entrar(),
     aprobarAcceso: (el) => resolverAcceso(el.dataset.id, true),
+    conv: (el) => {
+      S.conv = el.dataset.c;
+      render();
+    },
+    borrarMsg: async (el) => {
+      try {
+        await S.store.remove("mensajes", el.dataset.id);
+        S.db.mensajes = S.db.mensajes.filter((m) => m.id !== el.dataset.id);
+        refrescarChat();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    },
+    activarPush: async (el) => {
+      el.disabled = true;
+      try {
+        await activarPush();
+        S.db = await S.store.loadAll();
+        toast("\u{1F514} \xA1Notificaciones activadas!");
+        await pintarEstadoPush();
+      } catch (e) {
+        toast(e.message, true);
+        el.disabled = false;
+      }
+    },
+    desactivarPush: async () => {
+      try {
+        await desactivarPush();
+        S.db = await S.store.loadAll();
+        toast("Notificaciones desactivadas en este dispositivo");
+        await pintarEstadoPush();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    },
+    probarPush: async () => {
+      try {
+        const r = await S.store.fn("notificar", { body: { evento: "prueba" } });
+        toast(r?.push ? "\u{1F4F2} Prueba enviada, revisa tu tel\xE9fono" : "No se pudo enviar (\xBFfaltan las claves VAPID en Netlify?)", !r?.push);
+      } catch (e) {
+        toast(e.message, true);
+      }
+    },
     rechazarAcceso: (el) => {
       if (confirmar(el)) resolverAcceso(el.dataset.id, false);
     },
@@ -2783,11 +3125,24 @@
         admin_cuenta: fd.get("admin"),
         categorias: cats,
         notificar: fd.get("notificar") === "on",
-        recordatorios: fd.get("recordatorios") === "on"
+        recordatorios: fd.get("recordatorios") === "on",
+        recordatorio_horas: Math.min(48, Math.max(1, Number(fd.get("recordatorio_horas")) || 6))
       };
       await S.store.saveAjustes(data);
       await log("ajustes", null, "Reglas del hogar actualizadas", { regla: data.regla, plazo: data.plazo_dias });
     }, "Reglas guardadas"),
+    chat: (fd) => enviarMensaje(fd),
+    recordarAhora: async (fd) => {
+      const btn = $("form[data-form=recordarAhora] button");
+      if (btn) btn.disabled = true;
+      try {
+        const r = await S.store.fn("recordatorios-ahora", { body: { miembro: fd.get("miembro") || null } });
+        toast(r?.enviados ? `\u{1F43E} Nugget envi\xF3 ${r.enviados} recordatorio${r.enviados === 1 ? "" : "s"}` : "No hay tareas pendientes para recordar");
+      } catch (e) {
+        toast(e.message, true);
+      }
+      if (btn) btn.disabled = false;
+    },
     ia: (fd) => guardar(async () => {
       await S.store.saveAjustes({ ...S.db.ajustes, proveedor: fd.get("proveedor"), modelo: fd.get("modelo").trim() });
       await log("ajustes", null, `Proveedor de IA: ${fd.get("proveedor")}`, null);
@@ -2809,6 +3164,19 @@
     const k = e.target.dataset?.change;
     if (k === "archivo") onArchivo(e.target);
     if (k === "periodicidad") $("#bloque-periodico")?.classList.toggle("hide", ["mensual", "unico"].includes(e.target.value));
+    if (k === "prefPush") (async () => {
+      const sub = await suscripcionActual();
+      const fila = sub && S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
+      if (!fila) return;
+      const prefs = { ...fila.prefs || {}, [e.target.dataset.k]: e.target.checked };
+      try {
+        await S.store.update("push_subs", fila.id, { prefs });
+        fila.prefs = prefs;
+        toast("Preferencia guardada");
+      } catch (er) {
+        toast(er.message, true);
+      }
+    })();
     if (k === "autobloqueo") {
       setMinutosBloqueo(Number(e.target.value));
       iniciarAutobloqueo(S.yo.id, () => vistaBloqueo());
