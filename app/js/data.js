@@ -244,16 +244,16 @@ function semilla() {
   const costo = (nombre, categoria, monto, extra = {}) => ({
     id: uid(), nombre, categoria, periodicidad: 'mensual', provisionar: true, mes_vencimiento: null,
     moneda: 'CLP', monto, beneficiarios: [], pagador_habitual: 'comun', mes_inicio: prev, mes_fin: null,
-    emergencia: false, estado: 'aprobado', vence_aprobacion: null, nota: '', creado_por: J, creado: ahora, ...extra,
+    variable: false, emergencia: false, estado: 'aprobado', vence_aprobacion: null, nota: '', creado_por: J, creado: ahora, ...extra,
   });
   const costos = [
     costo('Arriendo departamento', 'Vivienda', 22, { moneda: 'UF' }),
     costo('Gastos comunes', 'Gastos comunes', 185000),
-    costo('Luz', 'Servicios básicos', 62000),
-    costo('Agua', 'Servicios básicos', 28000),
-    costo('Gas', 'Servicios básicos', 35000),
+    costo('Luz', 'Servicios básicos', 62000, { variable: true }),
+    costo('Agua', 'Servicios básicos', 28000, { variable: true }),
+    costo('Gas', 'Servicios básicos', 35000, { variable: true }),
     costo('VTR internet y TV', 'Internet y TV', 42990),
-    costo('Supermercado', 'Supermercado', 520000),
+    costo('Supermercado', 'Supermercado', 520000, { variable: true }),
     costo('Empleada doméstica (sueldo + cotizaciones)', 'Empleada doméstica', 620000),
     costo('Netflix', 'Suscripciones', 10990),
     costo('Disney+', 'Suscripciones', 9990),

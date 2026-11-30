@@ -100,6 +100,7 @@ create table if not exists public.costos (
   mes_inicio       text not null check (mes_inicio ~ '^\d{4}-\d{2}$'),
   mes_fin          text,
   emergencia       boolean not null default false,
+  variable         boolean not null default false,  -- monto variable: el real se ingresa en cada pago
   estado           text not null default 'pendiente'
                    check (estado in ('pendiente','en_discusion','aprobado','rechazado','archivado')),
   vence_aprobacion timestamptz,
@@ -108,6 +109,9 @@ create table if not exists public.costos (
   creado_por       uuid not null references public.miembros(id),
   creado           timestamptz not null default now()
 );
+
+-- (para bases creadas con una versión anterior de este archivo)
+alter table public.costos add column if not exists variable boolean not null default false;
 
 create table if not exists public.pagos (
   id              uuid primary key default gen_random_uuid(),

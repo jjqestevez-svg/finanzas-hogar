@@ -456,7 +456,7 @@ function vInicio() {
   <section class="card list">${porPagar.slice(0, 8).map(({ costo: c }) => `
     <div class="row tap" data-a="registrarPago" data-id="${c.id}"><div class="ico">${I.receipt}</div>
       <div class="grow"><b>${esc(c.nombre)}</b><small>${esc(c.categoria)} · ${esc(C.PERIODO_TXT[c.periodicidad])}</small></div>
-      <div class="end"><b>${C.montoTxt(c.monto, c.moneda)}</b><br><small class="pos">Pagar ›</small></div></div>`).join('')}
+      <div class="end"><b>${montoCosto(c)}</b><br><small class="pos">Pagar ›</small></div></div>`).join('')}
     ${porPagar.length > 8 ? `<button class="btn ghost block" data-a="tab" data-t="costos">Ver todos</button>` : ''}</section>` : ''}
   <p class="muted u-center u-mt18"><small>UF ${C.num(S.rates?.uf)} · Dólar ${C.num(S.rates?.usd)} · ${esc(S.rates?.fuente || '')}</small></p>`;
 }
@@ -620,6 +620,14 @@ async function verArchivo(path) {
 // ---------------------------------------------------------------------
 //  COSTOS
 // ---------------------------------------------------------------------
+// Monto a mostrar de un costo (los de monto variable se conocen al pagar)
+function montoCosto(c) {
+  if (!c.variable) return C.montoTxt(c.monto, c.moneda);
+  return Number(c.monto) > 0 ? `Variable · aprox. ${C.montoTxt(c.monto, c.moneda)}` : 'Monto variable';
+}
+function ultimoPago(costoId) {
+  return S.db.pagos.filter((p) => p.costo_id === costoId).sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)))[0];
+}
 function estadoChip(e) {
   return { pendiente: '<span class="chip warn">Por aprobar</span>', en_discusion: '<span class="chip bad">En discusión</span>',
     aprobado: '<span class="chip ok">Aprobado</span>', rechazado: '<span class="chip bad">Rechazado</span>', archivado: '<span class="chip">Archivado</span>' }[e] || '';
@@ -634,7 +642,7 @@ function vCostos() {
   if (f === 'baja') lista = lista.filter((c) => c.estado === 'aprobado' && c.mes_fin && c.mes_fin < S.mes || ['rechazado', 'archivado'].includes(c.estado));
   const grupos = {};
   for (const c of lista) (grupos[c.categoria] ||= []).push(c);
-  const totalEst = lista.filter((c) => C.costoActivoEnMes(c, S.mes)).reduce((s, c) => s + (C.esProvision(c) ? C.provisionMensual(c, S.rates) : c.periodicidad === 'unico' ? 0 : C.aCLP(c.monto, c.moneda, S.rates)), 0);
+  const totalEst = lista.filter((c) => C.costoActivoEnMes(c, S.mes)).reduce((s, c) => s + (C.esProvision(c) ? C.provisionMensual(c, S.rates) : c.periodicidad === 'unico' ? 0 : c.variable && !(Number(c.monto) > 0) ? Number(ultimoPago(c.id)?.monto_clp || 0) : C.aCLP(c.monto, c.moneda, S.rates)), 0);
   return `
   <div class="seg">${[['activos', 'Vigentes'], ['pendientes', 'Por aprobar'], ['anuales', 'Anuales'], ['baja', 'De baja'], ['todos', 'Todos']].map(([k, t]) => `<button class="${f === k ? 'on' : ''}" data-a="filtroCostos" data-f="${k}">${t}</button>`).join('')}</div>
   ${f === 'activos' ? `<section class="card"><div class="grid2"><div class="kpi"><small>Costo mensual estimado</small><b>${clp(totalEst)}</b></div><div class="kpi"><small>Pagado este mes</small><b>${clp(pagosMes.reduce((s, p) => s + Number(p.monto_clp), 0))}</b></div></div></section>` : ''}
@@ -646,8 +654,8 @@ function vCostos() {
       return `<div class="row tap" data-a="verCosto" data-id="${c.id}">
         <div class="ico">${c.emergencia ? I.alert : I.receipt}</div>
         <div class="grow"><b>${esc(c.nombre)}</b><small>${esc(C.PERIODO_TXT[c.periodicidad])}${C.esProvision(c) ? ` · provisión ${clp(C.provisionMensual(c, S.rates))}/mes` : ''}${c.beneficiarios?.length ? ' · solo ' + c.beneficiarios.map(nombre).join(', ') : ''}</small>
-          <div class="chips u-mt4">${c.estado !== 'aprobado' ? estadoChip(c.estado) : pagado ? `<span class="chip ok">Pagado ${clp(pagado)}</span>` : vence ? '<span class="chip warn">Por pagar</span>' : ''}${c.emergencia ? '<span class="chip bad">Emergencia</span>' : ''}</div></div>
-        <div class="end"><b>${C.montoTxt(c.monto, c.moneda)}</b>${c.moneda !== 'CLP' ? `<br><small>≈ ${clp(C.aCLP(c.monto, c.moneda, S.rates))}</small>` : ''}</div></div>`;
+          <div class="chips u-mt4">${c.variable ? '<span class="chip info">Variable</span>' : ''}${c.estado !== 'aprobado' ? estadoChip(c.estado) : pagado ? `<span class="chip ok">Pagado ${clp(pagado)}</span>` : vence ? '<span class="chip warn">Por pagar</span>' : ''}${c.emergencia ? '<span class="chip bad">Emergencia</span>' : ''}</div></div>
+        <div class="end"><b>${montoCosto(c)}</b>${c.moneda !== 'CLP' && Number(c.monto) > 0 ? `<br><small>≈ ${clp(C.aCLP(c.monto, c.moneda, S.rates))}</small>` : ''}</div></div>`;
     }).join('')}</section>`).join('') : `<div class="empty">${N.nugget('sofa', { tam: 'md', anim: 'ladeo' })}<p>No hay costos en esta vista.<br><small>Nugget descansa, por ahora 😺</small></p></div>`}
   <button class="fab" data-a="nuevoCosto" aria-label="Nuevo costo">${I.plus}</button>`;
 }
@@ -661,7 +669,8 @@ function sheetCosto(c) {
     <label class="f">Nombre<input type="text" name="nombre" maxlength="80" required value="${esc(r.nombre || '')}" placeholder="Ej: Seguro de vida"></label>
     <label class="f">Categoría<select name="categoria">${categorias().map((k) => `<option ${r.categoria === k ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
     <div class="inline"><label class="f w30">Moneda${selectMoneda(r.moneda)}</label>
-      <label class="f">Monto<input type="number" name="monto" step="any" min="0" required inputmode="decimal" value="${esc(r.monto ?? '')}"></label></div>
+      <label class="f"><span id="lbl-monto">${r.variable ? 'Monto estimado (opcional)' : 'Monto'}</span><input type="number" name="monto" step="any" min="0" ${r.variable ? '' : 'required'} inputmode="decimal" value="${esc(r.variable && !Number(r.monto) ? '' : r.monto ?? '')}" placeholder="${r.variable ? 'Ej: lo que suele costar' : ''}"></label></div>
+    <label class="switch-row"><span><b>Monto variable</b><br><small>Se paga siempre, pero el monto cambia (luz, agua, supermercado…). El monto real se ingresa al registrar cada pago.</small></span><span class="switch"><input type="checkbox" name="variable" data-change="variable" ${r.variable ? 'checked' : ''}><span></span></span></label>
     <label class="f">¿Cada cuánto se paga?<select name="periodicidad" data-change="periodicidad">${Object.entries(C.PERIODO_TXT).map(([k, v]) => `<option value="${k}" ${r.periodicidad === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     <div id="bloque-periodico" class="${['mensual', 'unico'].includes(r.periodicidad) ? 'hide' : ''}">
       <label class="f">Mes en que vence<select name="mes_vencimiento">${C.MESES.map((m, i) => `<option value="${i + 1}" ${Number(r.mes_vencimiento) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
@@ -687,7 +696,7 @@ async function guardarCosto(fd) {
   const plazo = Number(S.db.ajustes.plazo_dias ?? 3);
   const row = {
     nombre: fd.get('nombre').trim(), categoria: fd.get('categoria'), periodicidad: per, moneda: fd.get('moneda'),
-    monto: Number(fd.get('monto')), beneficiarios: bens.length === activos().length ? [] : bens,
+    variable: fd.get('variable') === 'on', monto: Number(fd.get('monto')) || 0, beneficiarios: bens.length === activos().length ? [] : bens,
     pagador_habitual: fd.get('pagador_habitual'), mes_inicio: fd.get('mes_inicio'),
     mes_vencimiento: ['mensual', 'unico'].includes(per) ? null : Number(fd.get('mes_vencimiento')),
     provisionar: fd.get('provisionar') === 'on', nota: String(fd.get('nota') || '').slice(0, 500),
@@ -695,12 +704,14 @@ async function guardarCosto(fd) {
   };
   if (!bens.length) throw new Error('Marca al menos un beneficiario');
   if (!(row.monto >= 0)) throw new Error('Monto inválido');
+  if (!row.variable && !(Number(fd.get('monto')) >= 0 && fd.get('monto') !== '')) throw new Error('Ingresa el monto, o marca "Monto variable"');
+  if (row.variable && C.esProvision(row) && !(row.monto > 0)) throw new Error('Para ahorrar mes a mes (provisión) indica un monto estimado');
   if (id) {
     const prev = S.db.costos.find((c) => c.id === id);
     row.estado = 'pendiente'; row.ronda = (prev.ronda || 1) + 1;
     await S.store.update('costos', id, row);
     await log('costo', id, 'Costo modificado: vuelve a aprobación', { antes: { monto: prev.monto, moneda: prev.moneda }, despues: { monto: row.monto, moneda: row.moneda } });
-    notificar('costo_nuevo', `${S.yo.nombre} modificó "${row.nombre}" (${C.montoTxt(row.monto, row.moneda)}). Necesita tu aprobación.`);
+    notificar('costo_nuevo', `${S.yo.nombre} modificó "${row.nombre}" (${montoCosto(row)}). Necesita tu aprobación.`);
     return;
   }
   row.emergencia = emergencia;
@@ -709,7 +720,7 @@ async function guardarCosto(fd) {
   row.ronda = 1;
   const n = await S.store.insert('costos', row);
   await log('costo', n.id, emergencia ? 'Gasto de emergencia registrado (aprobación inmediata)' : 'Costo enviado a aprobación', { nombre: row.nombre, monto: row.monto, moneda: row.moneda });
-  notificar(emergencia ? 'emergencia' : 'costo_nuevo', `${S.yo.nombre} ${emergencia ? 'registró un gasto de EMERGENCIA' : 'propone un nuevo costo'}: "${row.nombre}" por ${C.montoTxt(row.monto, row.moneda)}. ${row.nota}`);
+  notificar(emergencia ? 'emergencia' : 'costo_nuevo', `${S.yo.nombre} ${emergencia ? 'registró un gasto de EMERGENCIA' : 'propone un nuevo costo'}: "${row.nombre}" (${montoCosto(row)}). ${row.nota}`);
 }
 
 function sheetVerCosto(id) {
@@ -720,8 +731,10 @@ function sheetVerCosto(id) {
   const fondo = C.fondoProvision(c, S.db.pagos, S.mes, S.rates);
   abrirSheet(`${sheetHead(c.nombre, `${c.categoria} · ${C.PERIODO_TXT[c.periodicidad]}`)}
   <section class="card">
-    <div class="grid2"><div class="kpi"><small>Monto</small><b>${C.montoTxt(c.monto, c.moneda)}</b></div>
-      <div class="kpi"><small>${C.esProvision(c) ? 'Provisión mensual' : 'En pesos hoy'}</small><b>${clp(C.esProvision(c) ? C.provisionMensual(c, S.rates) : C.aCLP(c.monto, c.moneda, S.rates))}</b></div></div>
+    <div class="grid2"><div class="kpi"><small>Monto</small><b>${montoCosto(c)}</b></div>
+      ${c.variable && !C.esProvision(c)
+        ? `<div class="kpi"><small>Último pago</small><b>${ultimoPago(c.id) ? clp(ultimoPago(c.id).monto_clp) : '–'}</b></div>`
+        : `<div class="kpi"><small>${C.esProvision(c) ? 'Provisión mensual' : 'En pesos hoy'}</small><b>${clp(C.esProvision(c) ? C.provisionMensual(c, S.rates) : C.aCLP(c.monto, c.moneda, S.rates))}</b></div>`}</div>
     ${C.esProvision(c) ? `<p class="u-mt10">Fondo ahorrado a la fecha: <b>${clp(fondo)}</b>. Vence en ${C.MESES[(c.mes_vencimiento || 1) - 1]}.</p>` : ''}
     <p><small>Beneficiarios: ${c.beneficiarios?.length ? c.beneficiarios.map(nombre).map(esc).join(', ') : 'todos'} · Paga: ${esc(nombre(c.pagador_habitual))}</small></p>
     <p><small>Vigente desde ${mesLabel(c.mes_inicio)}${c.mes_fin ? ' hasta ' + mesLabel(c.mes_fin) : ''} · ${estadoChip(c.estado)}</small></p>
@@ -744,7 +757,7 @@ function sheetElegirCosto() {
   const lista = S.db.costos.filter((c) => C.costoActivoEnMes(c, S.mes));
   abrirSheet(`${sheetHead('¿Qué pagaste?', mesLabel(S.mes))}
   <section class="card list">${lista.length ? lista.sort((a, b) => a.nombre.localeCompare(b.nombre)).map((c) => `
-    <div class="row tap" data-a="registrarPago" data-id="${c.id}"><div class="ico">${I.receipt}</div><div class="grow"><b>${esc(c.nombre)}</b><small>${esc(c.categoria)}</small></div><div class="end">${C.montoTxt(c.monto, c.moneda)}</div></div>`).join('')
+    <div class="row tap" data-a="registrarPago" data-id="${c.id}"><div class="ico">${I.receipt}</div><div class="grow"><b>${esc(c.nombre)}</b><small>${esc(c.categoria)}</small></div><div class="end">${montoCosto(c)}</div></div>`).join('')
     : '<p class="muted">No hay costos aprobados vigentes. Crea uno primero.</p>'}</section>
   <button class="btn sec block" data-a="nuevoCosto">${I.plus} Es un costo nuevo</button>`);
 }
@@ -757,11 +770,11 @@ function sheetPago(costoId) {
     <input type="hidden" name="costo_id" value="${c.id}">
     ${campoArchivo('pago')}
     <div class="inline"><label class="f w30">Moneda${selectMoneda(c.moneda)}</label>
-      <label class="f">Monto pagado<input type="number" name="monto" step="any" min="0" required inputmode="decimal" value="${esc(c.monto)}"></label></div>
+      <label class="f">Monto pagado${c.variable ? `<small>Monto variable: ingresa lo que pagaste este mes${ultimoPago(c.id) ? ` (último pago: ${clp(ultimoPago(c.id).monto_clp)})` : ''}</small>` : ''}<input type="number" name="monto" step="any" min="0" required inputmode="decimal" value="${c.variable ? '' : esc(c.monto)}" ${c.variable ? 'placeholder="Monto de la boleta"' : ''}></label></div>
     <label class="f">Fecha de pago<input type="date" name="fecha" required value="${defaultFecha(S.mes)}"></label>
     <label class="f">¿Quién pagó?<select name="pagado_por">${pagadorOpts(c.pagador_habitual === COMUN ? COMUN : S.yo.id)}</select></label>
     <label class="f">Nota<input type="text" name="nota" maxlength="300"></label>
-    ${c.periodicidad !== 'unico' ? `<p class="muted"><small>${I.info} Si el monto cambió y adjuntas el comprobante, el costo se actualiza automáticamente y queda registrado en el historial.</small></p>` : ''}
+    ${c.periodicidad !== 'unico' && !c.variable ? `<p class="muted"><small>${I.info} Si el monto cambió y adjuntas el comprobante, el costo se actualiza automáticamente y queda registrado en el historial.</small></p>` : ''}
     <button class="btn block" type="submit">${I.check} Guardar pago</button>
   </form>`);
 }
@@ -781,7 +794,7 @@ async function guardarPago(fd) {
   const n = await S.store.insert('pagos', row);
   await log('costo', c.id, `Pago registrado: ${clp(row.monto_clp)} por ${nombre(row.pagado_por)}${comprobante ? ' (con comprobante)' : ''}`, { pago: n.id });
   // monto nuevo + comprobante = se acepta automáticamente (regla del hogar)
-  if (comprobante && c.periodicidad !== 'unico' && moneda === c.moneda && Number(c.monto) !== monto) {
+  if (comprobante && !c.variable && c.periodicidad !== 'unico' && moneda === c.moneda && Number(c.monto) !== monto) {
     await S.store.update('costos', c.id, { monto });
     await log('costo', c.id, `Monto actualizado automáticamente de ${C.montoTxt(c.monto, c.moneda)} a ${C.montoTxt(monto, moneda)} con comprobante`, { antes: c.monto, despues: monto, comprobante });
   }
@@ -843,7 +856,7 @@ function tarjetaVoto(o, tipo) {
   const soyAutor = v.autor === S.yo.id;
   const yaVote = v.aprueban.has(S.yo.id) || v.rechazan.has(S.yo.id);
   const titulo = tipo === 'costo' ? o.nombre : `Préstamo para ${nombre(o.solicitante)}`;
-  const monto = tipo === 'costo' ? `${C.montoTxt(o.monto, o.moneda)} · ${C.PERIODO_TXT[o.periodicidad]}` : `${clp(o.monto)} en ${o.cuotas} cuota${o.cuotas > 1 ? 's' : ''}`;
+  const monto = tipo === 'costo' ? `${montoCosto(o)} · ${C.PERIODO_TXT[o.periodicidad]}` : `${clp(o.monto)} en ${o.cuotas} cuota${o.cuotas > 1 ? 's' : ''}`;
   return `<section class="card">
     <div class="row u-pt0">${av(v.autor)}<div class="grow"><b>${esc(titulo)}</b><small>${esc(nombre(v.autor))} · ${fechaTxt(o.creado)} · ${tiempoRestante(o.vence_aprobacion)}</small></div>${estadoChip(o.estado)}</div>
     <p class="mid">${monto}</p>
@@ -1071,7 +1084,7 @@ function vPresupuestos() {
   <div class="sec-t"><h2>Provisiones de gastos no mensuales</h2></div>
   <p class="muted"><small>Patentes, seguros anuales, veterinario… se reparten mes a mes para que el dinero esté listo al vencer.</small></p>
   <section class="card list">${provs.length ? provs.map((c) => `
-    <div class="row tap" data-a="verCosto" data-id="${c.id}"><div class="ico">${I.calendar}</div><div class="grow"><b>${esc(c.nombre)}</b><small>${C.montoTxt(c.monto, c.moneda)} ${C.PERIODO_TXT[c.periodicidad].toLowerCase()} · vence en ${C.MESES[(c.mes_vencimiento || 1) - 1]}</small></div>
+    <div class="row tap" data-a="verCosto" data-id="${c.id}"><div class="ico">${I.calendar}</div><div class="grow"><b>${esc(c.nombre)}</b><small>${montoCosto(c)} ${C.PERIODO_TXT[c.periodicidad].toLowerCase()} · vence en ${C.MESES[(c.mes_vencimiento || 1) - 1]}</small></div>
       <div class="end"><b>${clp(C.provisionMensual(c, S.rates))}</b><small>/mes</small><br><small>Fondo ${clp(C.fondoProvision(c, S.db.pagos, S.mes, S.rates))}</small></div></div>`).join('') : '<p class="muted">No hay costos anuales o periódicos con provisión.</p>'}</section>`;
 }
 function sheetPresupuesto(id) {
@@ -1715,6 +1728,11 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   const k = e.target.dataset?.change;
   if (k === 'archivo') onArchivo(e.target);
+  if (k === 'variable') {
+    const v = e.target.checked; const inp = $('#sheet [name=monto]');
+    $('#lbl-monto').textContent = v ? 'Monto estimado (opcional)' : 'Monto';
+    if (inp) { inp.required = !v; inp.placeholder = v ? 'Ej: lo que suele costar' : ''; }
+  }
   if (k === 'periodicidad') $('#bloque-periodico')?.classList.toggle('hide', ['mensual', 'unico'].includes(e.target.value));
   if (k === 'prefPush') (async () => {
     const sub = await suscripcionActual(); const fila = sub && S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
