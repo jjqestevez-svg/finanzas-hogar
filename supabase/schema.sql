@@ -90,7 +90,7 @@ create table if not exists public.costos (
   id               uuid primary key default gen_random_uuid(),
   nombre           text not null check (char_length(nombre) between 1 and 80),
   categoria        text not null,
-  periodicidad     text not null check (periodicidad in ('mensual','bimestral','trimestral','semestral','anual','unico')),
+  periodicidad     text not null check (periodicidad in ('semanal','mensual','bimestral','trimestral','semestral','anual','unico')),
   provisionar      boolean not null default true,
   mes_vencimiento  int check (mes_vencimiento between 1 and 12),
   moneda           text not null default 'CLP' check (moneda in ('CLP','UF','USD')),
@@ -100,6 +100,7 @@ create table if not exists public.costos (
   mes_inicio       text not null check (mes_inicio ~ '^\d{4}-\d{2}$'),
   mes_fin          text,
   emergencia       boolean not null default false,
+  variable         boolean not null default false,  -- monto variable: el real se ingresa en cada pago
   estado           text not null default 'pendiente'
                    check (estado in ('pendiente','en_discusion','aprobado','rechazado','archivado')),
   vence_aprobacion timestamptz,
@@ -108,6 +109,13 @@ create table if not exists public.costos (
   creado_por       uuid not null references public.miembros(id),
   creado           timestamptz not null default now()
 );
+
+-- (para bases creadas con una versión anterior de este archivo)
+alter table public.costos add column if not exists variable boolean not null default false;
+alter table public.costos add column if not exists propuesto_por uuid references public.miembros(id);  -- autor de la ronda vigente (sugerencias de cambio)
+alter table public.costos drop constraint if exists costos_periodicidad_check;
+alter table public.costos add constraint costos_periodicidad_check
+  check (periodicidad in ('semanal','mensual','bimestral','trimestral','semestral','anual','unico'));
 
 create table if not exists public.pagos (
   id              uuid primary key default gen_random_uuid(),
@@ -281,12 +289,20 @@ end $$;
 create or replace function public.tg_costos_aprobacion()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  if tg_op = 'UPDATE' then
+  if tg_op = 'INSERT' then
+    new.propuesto_por := new.creado_por;
+  else
     new.creado_por := old.creado_por;  -- autoría inmutable
     new.emergencia := old.emergencia;  -- "emergencia" solo se define al crear
+    -- quien abre una ronda nueva (edita o sugiere un cambio) queda como autor de esa ronda
+    if new.ronda is distinct from old.ronda and auth.uid() is not null then
+      new.propuesto_por := auth.uid();
+    else
+      new.propuesto_por := old.propuesto_por;
+    end if;
   end if;
   if new.estado = 'aprobado' and (tg_op = 'INSERT' or old.estado <> 'aprobado') then
-    if not new.emergencia and not public.puede_aprobar('costo', new.id, new.creado_por, new.vence_aprobacion, new.ronda) then
+    if not new.emergencia and not public.puede_aprobar('costo', new.id, coalesce(new.propuesto_por, new.creado_por), new.vence_aprobacion, new.ronda) then
       raise exception 'Este costo aún no cuenta con la aprobación de todos';
     end if;
   end if;

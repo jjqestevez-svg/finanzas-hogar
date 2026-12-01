@@ -47,8 +47,8 @@ export function armarPendientes({ hoy, miembros, ajustes, costos, prestamos, vot
 
   for (const c of costos.filter((x) => x.estado === 'pendiente')) {
     for (const m of activos) {
-      if (m.id === c.creado_por || yaVoto('costo', c, m.id)) continue;
-      out[m.id].push({ tipo: 'aprobar', url: '/#aprobar', txt: `${nombre(c.creado_por)} propuso el costo "${c.nombre}" ${hace(c.creado, hoy.now)} y espera tu aprobación.` });
+      if (m.id === (c.propuesto_por || c.creado_por) || yaVoto('costo', c, m.id)) continue;
+      out[m.id].push({ tipo: 'aprobar', url: '/#aprobar', txt: `${nombre(c.propuesto_por || c.creado_por)} propuso el costo "${c.nombre}" ${hace(c.creado, hoy.now)} y espera tu aprobación.` });
     }
   }
   for (const p of prestamos.filter((x) => x.estado === 'pendiente')) {
@@ -111,7 +111,7 @@ export async function ejecutarRecordatorios({ forzar = false, soloMiembro = null
   const [miembros, aj, costos, prestamos, votos, solicitudes, liquidaciones, ingresosMes, log] = await Promise.all([
     db('miembros?select=id,nombre,email,activo,rol&activo=eq.true'),
     db('ajustes?select=data&id=eq.1'),
-    db('costos?select=id,nombre,creado_por,ronda,estado,creado&estado=eq.pendiente'),
+    db('costos?select=id,nombre,creado_por,propuesto_por,ronda,estado,creado&estado=eq.pendiente'),
     db('prestamos?select=id,solicitante,monto,ronda,estado,creado&estado=eq.pendiente'),
     db('votos?select=objeto_tipo,objeto_id,miembro_id,voto,ronda'),
     db('solicitudes_acceso?select=id,nombre,email,estado,creado&estado=eq.pendiente'),

@@ -2,8 +2,8 @@
 //  Núcleo: utilidades y TODA la lógica de cálculo (funciones puras).
 // =====================================================================
 
-export const PERIODOS = { mensual: 1, bimestral: 2, trimestral: 3, semestral: 6, anual: 12, unico: 0 };
-export const PERIODO_TXT = { mensual: 'Mensual', bimestral: 'Bimestral', trimestral: 'Trimestral', semestral: 'Semestral', anual: 'Anual', unico: 'Único' };
+export const PERIODOS = { semanal: 1, mensual: 1, bimestral: 2, trimestral: 3, semestral: 6, anual: 12, unico: 0 };
+export const PERIODO_TXT = { semanal: 'Semanal', mensual: 'Mensual', bimestral: 'Bimestral', trimestral: 'Trimestral', semestral: 'Semestral', anual: 'Anual', unico: 'Único' };
 export const TIPOS_INGRESO = {
   sueldo: 'Sueldo líquido', honorarios: 'Boleta de honorarios', retiro_empresa: 'Retiro de empresa',
   dividendo: 'Dividendos', arriendo: 'Arriendo', bono: 'Bono', variable: 'Ingreso variable', otro: 'Otro',
@@ -87,7 +87,7 @@ export function provisionMensual(c, rates) {
 // ¿Corresponde pagar este costo en el mes? (para avisos "por pagar")
 export function vencePagoEnMes(c, mes) {
   if (!costoActivoEnMes(c, mes)) return false;
-  if (c.periodicidad === 'mensual') return true;
+  if (c.periodicidad === 'mensual' || c.periodicidad === 'semanal') return true;
   if (c.periodicidad === 'unico') return mes === c.mes_inicio;
   const m = Number(mes.slice(5));
   const base = c.mes_vencimiento || Number(c.mes_inicio.slice(5));
@@ -95,9 +95,24 @@ export function vencePagoEnMes(c, mes) {
   return ((m - base) % p + p) % p === 0;
 }
 
+// ---------- costos semanales ----------
+// Semanas de un mes = lunes que caen en él (cada semana cuenta en el mes en que empieza): 4 o 5.
+// Si hastaHoy y es el mes en curso, solo las semanas ya iniciadas.
+export function semanasDelMes(mes, hastaHoy = false) {
+  const [y, m] = mes.split('-').map(Number);
+  const ult = ultimoDiaDelMes(mes);
+  const hoy = hoyISO();
+  const tope = hastaHoy && hoy.slice(0, 7) === mes ? Number(hoy.slice(8, 10)) : ult;
+  let n = 0;
+  for (let d = 1; d <= tope; d++) if (new Date(y, m - 1, d).getDay() === 1) n++;
+  return n;
+}
+
 // ---------- aprobaciones ----------
+// Autor de la ronda vigente: quien hizo la última propuesta (o sugerencia de cambio)
+export const autorCosto = (c) => c.propuesto_por || c.creado_por;
 export function estadoVotacion(objeto, tipo, votos, miembros) {
-  const autor = tipo === 'costo' ? objeto.creado_por : objeto.solicitante;
+  const autor = tipo === 'costo' ? autorCosto(objeto) : objeto.solicitante;
   const activos = miembros.filter((m) => m.activo !== false);
   const otros = activos.filter((m) => m.id !== autor);
   const ronda = objeto.ronda || 1;
@@ -305,7 +320,10 @@ export function calcularMes(db, mes, rates, ingresosTot) {
   const avisos = [];
   for (const c of db.costos) {
     if (!vencePagoEnMes(c, mes)) continue;
-    if (!pagosMes.some((p) => p.costo_id === c.id)) avisos.push({ tipo: 'por_pagar', costo: c });
+    const pagosC = pagosMes.filter((p) => p.costo_id === c.id).length;
+    // semanal: debe haber un pago por cada semana ya iniciada del mes
+    const necesarios = c.periodicidad === 'semanal' ? semanasDelMes(mes, true) : 1;
+    if (pagosC < necesarios) avisos.push({ tipo: 'por_pagar', costo: c, pagados: pagosC, necesarios });
   }
   if (totalIngresos === 0) avisos.push({ tipo: 'sin_ingresos' });
 
