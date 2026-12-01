@@ -671,6 +671,111 @@ alter table public.recordatorios_log enable row level security;  -- sin polític
 
 revoke all on public.mensajes, public.push_subs, public.recordatorios_log from anon;
 
+-- ---------------------------------------------------------------------
+-- 6f. INDICADORES (UF y dólar del día). Los guarda una función programada
+--     una vez al día; la app los lee de aquí en vez de consultarlos al entrar.
+-- ---------------------------------------------------------------------
+create table if not exists public.indicadores (
+  fecha      date primary key,
+  uf         numeric(12,2) not null,
+  usd        numeric(12,2) not null,
+  fecha_uf   date,
+  fecha_usd  date,
+  fuente     text,
+  creado     timestamptz not null default now()
+);
+alter table public.indicadores enable row level security;
+drop policy if exists p_ind_sel on public.indicadores;
+create policy p_ind_sel on public.indicadores for select using (public.es_miembro());
+-- (sin políticas de escritura: solo el servidor, con la clave secreta)
+
+-- ---------------------------------------------------------------------
+-- 6g. TICKETS: propuestas de cambios y mejoras a la app
+--     Cualquier integrante crea y comenta; solo el administrador cambia el
+--     estado y responde. Quien lo creó puede editarlo mientras esté "nuevo".
+-- ---------------------------------------------------------------------
+create table if not exists public.tickets (
+  id           uuid primary key default gen_random_uuid(),
+  numero       bigint generated always as identity,
+  creado_por   uuid not null default auth.uid() references public.miembros(id),
+  tipo         text not null check (tipo in ('mejora','error','idea','pregunta')),
+  titulo       text not null check (char_length(titulo) between 3 and 120),
+  descripcion  text check (char_length(descripcion) <= 2000),
+  captura      text,
+  estado       text not null default 'nuevo'
+               check (estado in ('nuevo','revisando','planificado','en_progreso','resuelto','descartado')),
+  respuesta    text check (char_length(respuesta) <= 1000),
+  resuelto_por uuid references public.miembros(id),
+  creado       timestamptz not null default now(),
+  actualizado  timestamptz not null default now()
+);
+create table if not exists public.ticket_comentarios (
+  id         uuid primary key default gen_random_uuid(),
+  ticket_id  uuid not null references public.tickets(id) on delete cascade,
+  miembro_id uuid not null default auth.uid() references public.miembros(id),
+  texto      text not null check (char_length(texto) between 1 and 1000),
+  creado     timestamptz not null default now()
+);
+create table if not exists public.ticket_apoyos (
+  ticket_id  uuid not null references public.tickets(id) on delete cascade,
+  miembro_id uuid not null default auth.uid() references public.miembros(id),
+  creado     timestamptz not null default now(),
+  primary key (ticket_id, miembro_id)
+);
+create index if not exists ix_ticket_com on public.ticket_comentarios(ticket_id, creado);
+
+create or replace function public.tg_tickets()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.estado := 'nuevo'; new.respuesta := null; new.resuelto_por := null;
+    new.creado := now(); new.actualizado := now();
+    return new;
+  end if;
+  new.id := old.id; new.numero := old.numero; new.creado_por := old.creado_por; new.creado := old.creado;
+  if not public.es_admin() then
+    -- quien lo creó solo edita el texto, y solo mientras nadie lo ha revisado
+    new.estado := old.estado; new.respuesta := old.respuesta; new.resuelto_por := old.resuelto_por;
+    if old.estado <> 'nuevo' and (new.titulo is distinct from old.titulo or new.descripcion is distinct from old.descripcion or new.tipo is distinct from old.tipo) then
+      raise exception 'Este ticket ya está en revisión: agrega un comentario en vez de editarlo';
+    end if;
+  elsif new.estado in ('resuelto','descartado') and old.estado not in ('resuelto','descartado') then
+    new.resuelto_por := auth.uid();
+  end if;
+  new.actualizado := now();
+  return new;
+end $$;
+drop trigger if exists t_tickets on public.tickets;
+create trigger t_tickets before insert or update on public.tickets
+  for each row execute function public.tg_tickets();
+
+alter table public.tickets enable row level security;
+alter table public.ticket_comentarios enable row level security;
+alter table public.ticket_apoyos enable row level security;
+drop policy if exists p_tk_sel on public.tickets;
+create policy p_tk_sel on public.tickets for select using (public.es_miembro());
+drop policy if exists p_tk_ins on public.tickets;
+create policy p_tk_ins on public.tickets for insert with check (public.es_miembro() and creado_por = auth.uid());
+drop policy if exists p_tk_upd on public.tickets;
+create policy p_tk_upd on public.tickets for update
+  using (public.es_miembro() and (public.es_admin() or creado_por = auth.uid())) with check (public.es_miembro());
+drop policy if exists p_tk_del on public.tickets;
+create policy p_tk_del on public.tickets for delete using (public.es_admin());
+drop policy if exists p_tkc_sel on public.ticket_comentarios;
+create policy p_tkc_sel on public.ticket_comentarios for select using (public.es_miembro());
+drop policy if exists p_tkc_ins on public.ticket_comentarios;
+create policy p_tkc_ins on public.ticket_comentarios for insert with check (public.es_miembro() and miembro_id = auth.uid());
+drop policy if exists p_tkc_del on public.ticket_comentarios;
+create policy p_tkc_del on public.ticket_comentarios for delete using (miembro_id = auth.uid());
+drop policy if exists p_tka_sel on public.ticket_apoyos;
+create policy p_tka_sel on public.ticket_apoyos for select using (public.es_miembro());
+drop policy if exists p_tka_ins on public.ticket_apoyos;
+create policy p_tka_ins on public.ticket_apoyos for insert with check (public.es_miembro() and miembro_id = auth.uid());
+drop policy if exists p_tka_del on public.ticket_apoyos;
+create policy p_tka_del on public.ticket_apoyos for delete using (miembro_id = auth.uid());
+
+revoke all on public.indicadores, public.tickets, public.ticket_comentarios, public.ticket_apoyos from anon;
+
 -- =====================================================================
 -- 7. PRIMER ADMINISTRADOR (se ejecuta UNA sola vez, en otra query)
 --    1) Crea tu usuario en Authentication > Users > "Add user"

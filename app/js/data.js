@@ -4,7 +4,8 @@
 import { uid, mesActual, addMes, hoyISO } from './core.js';
 
 export const TABLAS = ['miembros', 'ajustes', 'ingresos', 'costos', 'pagos', 'votos', 'prestamos',
-  'terceros', 'aportes', 'presupuestos', 'cartolas', 'cierres', 'liquidaciones', 'solicitudes', 'mensajes', 'push_subs', 'historial'];
+  'terceros', 'aportes', 'presupuestos', 'cartolas', 'cierres', 'liquidaciones', 'solicitudes', 'mensajes', 'push_subs', 'historial',
+  'tickets', 'ticket_comentarios', 'ticket_apoyos', 'indicadores'];
 const NOMBRE_SQL = { terceros: 'gastos_terceros', solicitudes: 'solicitudes_acceso' };
 const sqlName = (t) => NOMBRE_SQL[t] || t;
 
@@ -59,6 +60,8 @@ export class SupabaseStore {
       let q = this.sb.from(sqlName(t)).select('*');
       if (t === 'historial') q = q.order('creado', { ascending: false }).limit(300);
       if (t === 'mensajes') q = q.order('creado', { ascending: false }).limit(400);
+      if (t === 'tickets') q = q.order('creado', { ascending: false }).limit(300);
+      if (t === 'indicadores') q = q.order('fecha', { ascending: false }).limit(1);
       const { data, error } = await q;
       if (error) throw new Error(`${t}: ${error.message}`);
       db[t] = data || [];
@@ -91,6 +94,11 @@ export class SupabaseStore {
   }
   async remove(t, id) {
     const { error } = await this.sb.from(sqlName(t)).delete().eq('id', id);
+    if (error) throw new Error(error.message);
+  }
+  // Borra por varias columnas (tablas sin id propio, como ticket_apoyos)
+  async removeWhere(t, match) {
+    const { error } = await this.sb.from(sqlName(t)).delete().match(match);
     if (error) throw new Error(error.message);
   }
   async saveAjustes(data) {
@@ -187,6 +195,7 @@ export class DemoStore {
   }
   async insert(t, row) {
     const r = { id: uid(), creado: new Date().toISOString(), ...row };
+    if (t === 'tickets') { r.numero = this.db.tickets.reduce((m, x) => Math.max(m, x.numero || 0), 0) + 1; r.estado = 'nuevo'; r.actualizado = r.creado; }
     this.db[t].push(r); this.persist();
     return structuredClone(r);
   }
@@ -197,6 +206,7 @@ export class DemoStore {
     return structuredClone(r);
   }
   async remove(t, id) { this.db[t] = this.db[t].filter((x) => x.id !== id); this.persist(); }
+  async removeWhere(t, match) { this.db[t] = this.db[t].filter((x) => !Object.entries(match).every(([k, v]) => x[k] === v)); this.persist(); }
   async upsert(t, row, campo) {
     const ex = this.db[t].find((x) => x[campo] === row[campo]);
     return ex ? this.update(t, ex.id, row) : this.insert(t, row);
@@ -335,6 +345,15 @@ function semilla() {
       { id: uid(), de: P, para: null, texto: 'Pablo propuso el costo "Arreglo calefont" por $145.000. ¡Falta tu voto!', bot: true, ref_tab: 'aprobar', creado: new Date(Date.now() - 2 * 3600e3).toISOString() },
     ],
     push_subs: [],
+    tickets: [
+      { id: 't-1', numero: 1, creado_por: B, tipo: 'mejora', titulo: 'Poder adjuntar varias boletas a un pago', descripcion: 'A veces el supermercado viene en dos boletas y solo puedo subir una foto.', captura: null, estado: 'planificado', respuesta: '¡Buena idea! Lo vemos en la próxima versión.', resuelto_por: null, creado: new Date(Date.now() - 5 * 86400e3).toISOString(), actualizado: new Date(Date.now() - 4 * 86400e3).toISOString() },
+      { id: 't-2', numero: 2, creado_por: P, tipo: 'error', titulo: 'El total de la feria no cuadra', descripcion: 'En la pestaña Costos el estimado de la feria sale distinto a lo que pagamos.', captura: null, estado: 'nuevo', respuesta: null, resuelto_por: null, creado: new Date(Date.now() - 8 * 3600e3).toISOString(), actualizado: new Date(Date.now() - 8 * 3600e3).toISOString() },
+    ],
+    ticket_comentarios: [
+      { id: uid(), ticket_id: 't-1', miembro_id: P, texto: 'Me sumo, me pasa lo mismo con la bencina.', creado: new Date(Date.now() - 4.5 * 86400e3).toISOString() },
+    ],
+    ticket_apoyos: [{ ticket_id: 't-1', miembro_id: P }],
+    indicadores: [],
     historial: [{ id: uid(), objeto_tipo: 'sistema', objeto_id: null, accion: 'Datos de ejemplo creados', detalle: null, miembro_id: J, creado: ahora }],
   };
 }
