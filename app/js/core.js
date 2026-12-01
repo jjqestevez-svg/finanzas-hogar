@@ -109,8 +109,10 @@ export function semanasDelMes(mes, hastaHoy = false) {
 }
 
 // ---------- aprobaciones ----------
+// Autor de la ronda vigente: quien hizo la última propuesta (o sugerencia de cambio)
+export const autorCosto = (c) => c.propuesto_por || c.creado_por;
 export function estadoVotacion(objeto, tipo, votos, miembros) {
-  const autor = tipo === 'costo' ? objeto.creado_por : objeto.solicitante;
+  const autor = tipo === 'costo' ? autorCosto(objeto) : objeto.solicitante;
   const activos = miembros.filter((m) => m.activo !== false);
   const otros = activos.filter((m) => m.id !== autor);
   const ronda = objeto.ronda || 1;

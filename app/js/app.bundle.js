@@ -16,6 +16,7 @@
     TIPOS_INGRESO: () => TIPOS_INGRESO,
     aCLP: () => aCLP,
     addMes: () => addMes,
+    autorCosto: () => autorCosto,
     calcularMes: () => calcularMes,
     clp: () => clp,
     conciliar: () => conciliar,
@@ -163,8 +164,9 @@
     for (let d = 1; d <= tope; d++) if (new Date(y, m - 1, d).getDay() === 1) n++;
     return n;
   }
+  var autorCosto = (c) => c.propuesto_por || c.creado_por;
   function estadoVotacion(objeto, tipo, votos, miembros) {
-    const autor = tipo === "costo" ? objeto.creado_por : objeto.solicitante;
+    const autor = tipo === "costo" ? autorCosto(objeto) : objeto.solicitante;
     const activos2 = miembros.filter((m) => m.activo !== false);
     const otros = activos2.filter((m) => m.id !== autor);
     const ronda = objeto.ronda || 1;
@@ -941,6 +943,7 @@
     chat: s('<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/>'),
     bell: s('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
     send: s('<path d="M4 12 20 4l-6 16-3-7z"/><path d="m11 13 9-9"/>'),
+    chart: s('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
     edit: s('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m14 6 4 4"/>')
   };
 
@@ -1632,7 +1635,7 @@
     ["balance", "Balance", I.scale]
   ];
   function pendientesParaMi() {
-    const c = S.db.costos.filter((x) => x.estado === "pendiente" && x.creado_por !== S.yo.id && !estadoVotacion(x, "costo", S.db.votos, S.db.miembros).aprueban.has(S.yo.id) && !estadoVotacion(x, "costo", S.db.votos, S.db.miembros).rechazan.has(S.yo.id));
+    const c = S.db.costos.filter((x) => x.estado === "pendiente" && autorCosto(x) !== S.yo.id && !estadoVotacion(x, "costo", S.db.votos, S.db.miembros).aprueban.has(S.yo.id) && !estadoVotacion(x, "costo", S.db.votos, S.db.miembros).rechazan.has(S.yo.id));
     const p = S.db.prestamos.filter((x) => x.estado === "pendiente" && x.solicitante !== S.yo.id && !estadoVotacion(x, "prestamo", S.db.votos, S.db.miembros).aprueban.has(S.yo.id) && !estadoVotacion(x, "prestamo", S.db.votos, S.db.miembros).rechazan.has(S.yo.id));
     const l = misLiquidaciones();
     return c.length + p.length + l.pagar.length + l.confirmar.length + solicitudesPendientes().length;
@@ -1648,6 +1651,7 @@
       aprobar: vAprobar,
       balance: vBalance,
       mas: vMas,
+      dashboard: vDashboard,
       presupuestos: vPresupuestos,
       prestamos: vPrestamos,
       terceros: vTerceros,
@@ -1685,6 +1689,7 @@
     aprobar: "Aprobaciones",
     balance: "Balance mensual",
     mas: "M\xE1s opciones",
+    dashboard: "Indicadores del hogar",
     presupuestos: "Presupuestos",
     prestamos: "Pr\xE9stamos familiares",
     terceros: "Gastos por otro",
@@ -1728,7 +1733,7 @@
     <button data-a="nuevoCosto">${I.plus}<span>Nuevo costo</span></button>
     <button data-a="nuevoTercero">${I.users}<span>Pagu\xE9 por otro</span></button>
   </div>
-  <div class="sec-t"><h2>Resumen del hogar</h2><button class="btn ghost sm" data-a="tab" data-t="balance">Ver balance</button></div>
+  <div class="sec-t"><h2>Resumen del hogar</h2><span><button class="btn ghost sm" data-a="sub" data-t="dashboard">${I.chart} Indicadores</button><button class="btn ghost sm" data-a="tab" data-t="balance">Ver balance</button></span></div>
   <section class="card">
     <div class="grid2">
       <div class="kpi"><small>Costos compartidos</small><b>${clp2(b.totalCostos)}</b></div>
@@ -1960,12 +1965,18 @@
     }).join("")}</section>`).join("") : `<div class="empty">${nugget("sofa", { tam: "md", anim: "ladeo" })}<p>No hay costos en esta vista.<br><small>Nugget descansa, por ahora \u{1F63A}</small></p></div>`}
   <button class="fab" data-a="nuevoCosto" aria-label="Nuevo costo">${I.plus}</button>`;
   }
-  function sheetCosto(c) {
+  function sheetCosto(c, modo = "") {
     const r = c || { periodicidad: "mensual", moneda: "CLP", provisionar: true, beneficiarios: [], pagador_habitual: COMUN2, mes_inicio: S.mes };
     const todos = !r.beneficiarios?.length;
-    abrirSheet(`${sheetHead(c ? "Editar costo" : "Nuevo costo compartido", c && c.estado === "aprobado" ? "Los cambios requieren nueva aprobaci\xF3n" : "Todos deben aprobarlo")}
+    const sugerir = modo === "sugerir";
+    abrirSheet(`${sheetHead(
+      sugerir ? "Sugerir un cambio" : c ? "Editar costo" : "Nuevo costo compartido",
+      sugerir ? `Propuesta de ${nombre(autorCosto(c))}: ajusta lo que cambiar\xEDas` : c && c.estado === "aprobado" ? "Los cambios requieren nueva aprobaci\xF3n" : "Todos deben aprobarlo"
+    )}
+  ${sugerir ? `<div class="alert info">${I.info}<span>Tu versi\xF3n reemplaza la propuesta y vuelve a aprobaci\xF3n: los dem\xE1s (incluido ${esc2(nombre(autorCosto(c)))}) deber\xE1n aprobarla. T\xFA quedas como quien la propone.</span></div>` : ""}
   <form data-form="costo">
     <input type="hidden" name="id" value="${esc2(r.id || "")}">
+    <input type="hidden" name="modo" value="${sugerir ? "sugerir" : ""}">
     <label class="f">Nombre<input type="text" name="nombre" maxlength="80" required value="${esc2(r.nombre || "")}" placeholder="Ej: Seguro de vida"></label>
     <label class="f">Categor\xEDa<select name="categoria">${categorias().map((k) => `<option ${r.categoria === k ? "selected" : ""}>${esc2(k)}</option>`).join("")}</select></label>
     <div class="inline"><label class="f w30">Moneda${selectMoneda(r.moneda)}</label>
@@ -1982,8 +1993,24 @@
     <label class="f">Desde el mes<input type="month" name="mes_inicio" required value="${esc2(r.mes_inicio)}"></label>
     ${c ? "" : `<label class="switch-row"><span><b>Es una emergencia</b><br><small>Salud, reparaciones urgentes\u2026 Se aprueba al instante y se avisa a todos.</small></span><span class="switch"><input type="checkbox" name="emergencia"><span></span></span></label>`}
     <label class="f">Nota o justificaci\xF3n<textarea name="nota" maxlength="500" placeholder="Explica por qu\xE9 se necesita">${esc2(r.nota || "")}</textarea></label>
-    <button class="btn block" type="submit">${I.check} ${c ? "Guardar y pedir aprobaci\xF3n" : "Enviar a aprobaci\xF3n"}</button>
+    ${sugerir ? `<label class="f">\xBFQu\xE9 cambias y por qu\xE9? (obligatorio)<textarea name="motivo" maxlength="400" required placeholder="Ej: propongo bajar el monto porque encontr\xE9 un plan m\xE1s barato"></textarea></label>` : ""}
+    <button class="btn block" type="submit">${I.check} ${sugerir ? "Enviar mi sugerencia a aprobaci\xF3n" : c ? "Guardar y pedir aprobaci\xF3n" : "Enviar a aprobaci\xF3n"}</button>
   </form>`);
+  }
+  function cambiosCosto(a, b) {
+    const out = [];
+    const bens = (x) => x.beneficiarios?.length ? x.beneficiarios.map(nombre).join(", ") : "todos";
+    if (a.nombre !== b.nombre) out.push(`nombre "${a.nombre}" \u2192 "${b.nombre}"`);
+    if (Number(a.monto) !== Number(b.monto) || a.moneda !== b.moneda || !!a.variable !== !!b.variable) out.push(`monto ${montoCosto(a)} \u2192 ${montoCosto(b)}`);
+    if (a.periodicidad !== b.periodicidad) out.push(`frecuencia ${PERIODO_TXT[a.periodicidad]} \u2192 ${PERIODO_TXT[b.periodicidad]}`);
+    if (a.categoria !== b.categoria) out.push(`categor\xEDa ${a.categoria} \u2192 ${b.categoria}`);
+    if (bens(a) !== bens(b)) out.push(`beneficiarios ${bens(a)} \u2192 ${bens(b)}`);
+    if (a.pagador_habitual !== b.pagador_habitual) out.push(`paga ${nombre(a.pagador_habitual)} \u2192 ${nombre(b.pagador_habitual)}`);
+    if (a.mes_inicio !== b.mes_inicio) out.push(`desde ${mesLabel2(a.mes_inicio)} \u2192 ${mesLabel2(b.mes_inicio)}`);
+    if (Number(a.mes_vencimiento || 0) !== Number(b.mes_vencimiento || 0)) out.push("mes de vencimiento");
+    if (!!a.provisionar !== !!b.provisionar) out.push(b.provisionar ? "ahora con provisi\xF3n" : "sin provisi\xF3n");
+    if ((a.nota || "") !== (b.nota || "")) out.push("nota");
+    return out;
   }
   function pagadorOpts(sel) {
     return [COMUN2, ...activos().map((m) => m.id)].map((id) => `<option value="${id}" ${sel === id ? "selected" : ""}>${esc2(id === S.yo.id ? nombre(id) + " (yo)" : nombre(id))}</option>`).join("");
@@ -2015,9 +2042,27 @@
     if (row.variable && esProvision(row) && !(row.monto > 0)) throw new Error("Para ahorrar mes a mes (provisi\xF3n) indica un monto estimado");
     if (id) {
       const prev = S.db.costos.find((c) => c.id === id);
+      const sugerencia = fd.get("modo") === "sugerir";
+      const cambios = cambiosCosto(prev, row);
+      if (sugerencia && !cambios.length) throw new Error("No cambiaste nada: ajusta alg\xFAn dato para sugerir el cambio");
       row.estado = "pendiente";
       row.ronda = (prev.ronda || 1) + 1;
+      row.propuesto_por = S.yo.id;
       await S.store.update("costos", id, row);
+      if (sugerencia) {
+        const motivo = String(fd.get("motivo") || "").trim().slice(0, 400);
+        await S.store.insert("votos", {
+          objeto_tipo: "costo",
+          objeto_id: id,
+          miembro_id: S.yo.id,
+          voto: "comenta",
+          ronda: row.ronda,
+          comentario: `Suger\xED un cambio: ${cambios.join("; ")}. ${motivo}`.slice(0, 500)
+        });
+        await log("costo", id, `Sugiri\xF3 un cambio a la propuesta de ${nombre(autorCosto(prev))}: ${cambios.join("; ")}`, { motivo });
+        notificar("costo_nuevo", `${S.yo.nombre} sugiri\xF3 un cambio a "${row.nombre}": ${cambios.join("; ")}. ${motivo} Necesita tu aprobaci\xF3n.`);
+        return;
+      }
       await log("costo", id, "Costo modificado: vuelve a aprobaci\xF3n", { antes: { monto: prev.monto, moneda: prev.moneda }, despues: { monto: row.monto, moneda: row.moneda } });
       notificar("costo_nuevo", `${S.yo.nombre} modific\xF3 "${row.nombre}" (${montoCosto(row)}). Necesita tu aprobaci\xF3n.`);
       return;
@@ -2168,7 +2213,7 @@
     const titulo = tipo === "costo" ? o.nombre : `Pr\xE9stamo para ${nombre(o.solicitante)}`;
     const monto = tipo === "costo" ? `${montoCosto(o)} \xB7 ${PERIODO_TXT[o.periodicidad]}` : `${clp2(o.monto)} en ${o.cuotas} cuota${o.cuotas > 1 ? "s" : ""}`;
     return `<section class="card">
-    <div class="row u-pt0">${av(v.autor)}<div class="grow"><b>${esc2(titulo)}</b><small>${esc2(nombre(v.autor))} \xB7 ${fechaTxt(o.creado)} \xB7 ${tiempoRestante(o.vence_aprobacion)}</small></div>${estadoChip(o.estado)}</div>
+    <div class="row u-pt0">${av(v.autor)}<div class="grow"><b>${esc2(titulo)}</b><small>${esc2(nombre(v.autor))}${tipo === "costo" && o.propuesto_por && o.propuesto_por !== o.creado_por ? ` sugiri\xF3 cambios a la propuesta de ${esc2(nombre(o.creado_por))}` : ""} \xB7 ${fechaTxt(o.creado)} \xB7 ${tiempoRestante(o.vence_aprobacion)}</small></div>${estadoChip(o.estado)}</div>
     <p class="mid">${monto}</p>
     ${tipo === "costo" ? `<p><small>${esc2(o.categoria)}${o.beneficiarios?.length ? " \xB7 solo para " + o.beneficiarios.map(nombre).map(esc2).join(", ") : ""}</small></p>` : `<p><small>${o.tipo === "cubrir_aporte" ? "Para cubrir su aporte del mes" : "Pr\xE9stamo libre"} \xB7 ${o.via_liquidacion ? "se entrega v\xEDa liquidaci\xF3n mensual" : "entregado fuera del sistema"}</small></p>
       <p><small>Reparto entre prestamistas: ${Object.entries(o.reparto || {}).map(([id, f]) => `${esc2(nombre(id))} ${pct2(f)}`).join(" \xB7 ")}</small></p>`}
@@ -2180,7 +2225,8 @@
     <div class="btn-row">
       <button class="btn sec sm" data-a="votar" data-tipo="${tipo}" data-id="${o.id}" data-v="comenta">\u{1F4AC} Comentar</button>
       ${soyAutor && o.estado === "en_discusion" ? `<button class="btn sec sm" data-a="reenviar" data-tipo="${tipo}" data-id="${o.id}">Reenviar</button>` : ""}
-      ${soyAutor ? `<button class="btn ghost sm" data-a="archivar" data-t="${tipo === "costo" ? "costos" : "prestamos"}" data-id="${o.id}">Retirar</button>` : ""}
+      ${tipo === "costo" && !soyAutor ? `<button class="btn sec sm" data-a="sugerirCambio" data-id="${o.id}">${I.edit} Sugerir cambio</button>` : ""}
+      ${(tipo === "costo" ? o.creado_por === S.yo.id : soyAutor) ? `<button class="btn ghost sm" data-a="archivar" data-t="${tipo === "costo" ? "costos" : "prestamos"}" data-id="${o.id}">Retirar</button>` : ""}
       ${tipo === "prestamo" && !soyAutor ? `<button class="btn sec sm" data-a="ajustarPrestamo" data-id="${o.id}">Ajustar condiciones</button>` : ""}
     </div>
   </section>`;
@@ -2368,6 +2414,7 @@
   }
   function vMas() {
     const items = [
+      ["dashboard", I.chart, "Indicadores", "Dashboard con los KPI del hogar"],
       ["presupuestos", I.target, "Presupuestos", "Topes por \xE1rea y provisiones anuales"],
       ["prestamos", I.hand, "Pr\xE9stamos", "Pedir o aprobar apoyo familiar"],
       ["terceros", I.users, "Gastos por otro", "Lo que pagaste por otro integrante"],
@@ -2380,6 +2427,113 @@
   <section class="card firma u-mt18">${nugget("sol", { tam: "md", anim: "respirar" })}<div><b class="marca">Nugget<b>App</b></b><p class="muted"><small>Hecha con cari\xF1o (y pelos naranjos) para la familia ${esc2(CFG.NOMBRE_HOGAR || "")} \u{1F9E1}</small></p></div></section>
   <button class="btn sec block u-mt18" data-a="bloquear">${I.lock} Bloquear ahora</button>
   <button class="btn ghost block" data-a="salir">Cerrar sesi\xF3n</button>`;
+  }
+  var MESES_DASH = 6;
+  var mesesDash = () => Array.from({ length: MESES_DASH }, (_, i) => addMes(S.mes, i - MESES_DASH + 1));
+  async function cargarHistorico() {
+    const faltan = mesesDash().filter((m) => !S.totales[m] && !mesCerrado(m));
+    if (!faltan.length) return;
+    S.cargandoDash = true;
+    try {
+      await Promise.all(faltan.map(async (m) => {
+        S.totales[m] = await S.store.totales(m);
+      }));
+    } catch {
+    }
+    S.cargandoDash = false;
+    if (S.sub === "dashboard") render();
+  }
+  var pctTxt = (x) => Number.isFinite(x) ? pct2(x) : "\u2013";
+  function semaforo(valor, okHasta, warnHasta, mayorEsMejor = false) {
+    if (!Number.isFinite(valor)) return "";
+    if (mayorEsMejor) return valor >= okHasta ? "ok" : valor >= warnHasta ? "warn" : "bad";
+    return valor <= okHasta ? "ok" : valor <= warnHasta ? "warn" : "bad";
+  }
+  var SEM_TXT = { ok: "Saludable", warn: "Atenci\xF3n", bad: "Alto" };
+  function tarjetaKpi({ titulo, valor, detalle, ref, estado }) {
+    return `<div class="kpi-card ${estado || ""}"><small>${esc2(titulo)}</small><b>${valor}</b>
+    ${estado ? `<span class="chip ${estado}">${SEM_TXT[estado]}</span>` : ""}
+    ${detalle ? `<p><small>${detalle}</small></p>` : ""}${ref ? `<p class="ref"><small>${ref}</small></p>` : ""}</div>`;
+  }
+  function vDashboard() {
+    const b = balance();
+    const meses = mesesDash();
+    const hist = meses.map((m) => ({ mes: m, b: m === S.mes ? b : balance(m) }));
+    const ant = hist[hist.length - 2]?.b;
+    const ing = b.totalIngresos;
+    const cos = b.totalCostos;
+    const cats = gastoPorCategoria(b);
+    const carga = ing ? cos / ing : NaN;
+    const vivienda = (cats.Vivienda || 0) + (cats["Gastos comunes"] || 0);
+    const pVivienda = ing ? vivienda / ing : NaN;
+    const libre = ing - cos;
+    const pLibre = ing ? libre / ing : NaN;
+    const antOk = ant && ant.totalIngresos > 0 && ant.items.some((it) => it.tipo === "pago");
+    const varMes = antOk && ant.totalCostos ? cos / ant.totalCostos - 1 : NaN;
+    const suscr = cats.Suscripciones || 0;
+    const variables = b.items.filter((it) => S.db.costos.find((c) => c.id === it.costo_id)?.variable).reduce((s2, it) => s2 + it.monto, 0);
+    const provs = S.db.costos.filter((c) => esProvision(c) && c.estado === "aprobado" && costoActivoEnMes(c, S.mes));
+    const fondo = provs.reduce((s2, c) => s2 + Math.max(0, fondoProvision(c, S.db.pagos, S.mes, S.rates)), 0);
+    const cuotaProv = provs.reduce((s2, c) => s2 + provisionMensual(c, S.rates), 0);
+    const pres = S.db.presupuestos.filter((p) => p.monto_mensual > 0);
+    const presOk = pres.filter((p) => (cats[p.categoria] || 0) <= p.monto_mensual).length;
+    const porPagar = (b.avisos || []).filter((a) => a.tipo === "por_pagar").length;
+    const deudaFam = S.db.prestamos.filter((p) => p.estado === "aprobado").reduce((s2, p) => s2 + saldoPrestamo(p, mesActual()), 0);
+    const liqPend = S.db.liquidaciones.filter((l) => l.estado !== "confirmada").reduce((s2, l) => s2 + Number(l.monto), 0);
+    const sinIngresos = !ing;
+    const maxT = Math.max(1, ...hist.map((h) => Math.max(h.b.totalIngresos || 0, h.b.totalCostos || 0)));
+    const tendencia = hist.map(({ mes, b: x }) => {
+      const c = x.totalIngresos ? x.totalCostos / x.totalIngresos : NaN;
+      return `<div class="tend-row${mes === S.mes ? " on" : ""}"><span class="tend-m">${MESES[Number(mes.slice(5)) - 1].slice(0, 3)}</span>
+      <div class="tend-bars"><div class="bar thin"><div class="bar-fill ingreso" data-w="${(x.totalIngresos || 0) / maxT * 100}"></div></div>
+      <div class="bar thin"><div class="bar-fill costo" data-w="${(x.totalCostos || 0) / maxT * 100}"></div></div></div>
+      <span class="tend-v"><b>${pctTxt(c)}</b><small>${clp2(x.totalCostos)}</small></span></div>`;
+    }).join("");
+    const catList = Object.entries(cats).sort((a, z) => z[1] - a[1]);
+    const maxC = Math.max(1, ...catList.map(([, v]) => v));
+    const equidad = activos().map((m) => {
+      const pi = ing ? (b.ingresos[m.id] || 0) / ing : NaN;
+      const pa = cos ? (b.cuota[m.id] || 0) / cos : NaN;
+      return `<div class="row">${av(m.id, "sm")}<div class="grow"><b>${esc2(m.nombre)}</b>
+      <small>Gana el ${pctTxt(pi)} del hogar \xB7 aporta el ${pctTxt(pa)} de los costos</small></div>
+      <div class="end">${puedeVerIngresos(m.id) ? `<small>Le queda</small><br><b>${clp2(b.libre[m.id])}</b>` : "<small>privado</small>"}</div></div>`;
+    }).join("");
+    return `
+  ${S.cargandoDash ? `<p class="muted u-center"><small><span class="spinner dark"></span> Cargando meses anteriores\u2026</small></p>` : ""}
+  ${sinIngresos ? `<div class="alert warn">${I.alert}<span>A\xFAn no hay ingresos registrados en ${mesLabel2(S.mes).toLowerCase()}: los porcentajes sobre ingresos aparecer\xE1n cuando se registren.</span></div>` : ""}
+  <section class="card hero dash-hero">
+    <small class="t-hero">Carga del hogar en ${mesLabel2(S.mes).toLowerCase()}</small>
+    <div class="big">${pctTxt(carga)}</div>
+    <small>de los ingresos se va en costos compartidos (${clp2(cos)} de ${clp2(ing)})</small>
+    <div class="bar u-mt12"><div class="bar-fill blanco" data-w="${Math.min(100, (carga || 0) * 100)}"></div></div>
+    <small class="u-mt4 blk">Referencia: hasta 50% en necesidades (regla 50/30/20)</small>
+  </section>
+
+  <div class="kpi-grid">
+    ${tarjetaKpi({ titulo: "Vivienda / ingresos", valor: pctTxt(pVivienda), detalle: `${clp2(vivienda)} en vivienda y gastos comunes`, ref: "Referencia: hasta 30%", estado: semaforo(pVivienda, 0.3, 0.4) })}
+    ${tarjetaKpi({ titulo: "Queda despu\xE9s de costos", valor: clp2(libre), detalle: `${pctTxt(pLibre)} de los ingresos, antes de gastos personales`, ref: "Referencia: 50% o m\xE1s para gastos personales y ahorro", estado: semaforo(pLibre, 0.5, 0.35, true) })}
+    ${tarjetaKpi({ titulo: "Costos vs mes anterior", valor: Number.isFinite(varMes) ? `${varMes > 0 ? "+" : ""}${pct2(varMes)}` : "\u2013", detalle: antOk ? `${clp2(ant.totalCostos)} en ${mesLabel2(addMes(S.mes, -1)).toLowerCase()}` : "Sin datos suficientes del mes anterior", estado: semaforo(varMes, 0.05, 0.15) })}
+    ${tarjetaKpi({ titulo: "Fondo de provisiones", valor: clp2(fondo), detalle: `${provs.length} gasto${provs.length === 1 ? "" : "s"} no mensual${provs.length === 1 ? "" : "es"} \xB7 ahorro de ${clp2(cuotaProv)}/mes`, ref: "Dinero apartado para patentes, seguros anuales, etc." })}
+    ${tarjetaKpi({ titulo: "Suscripciones", valor: `${clp2(suscr)}/mes`, detalle: `${clp2(suscr * 12)} al a\xF1o`, ref: "Revisa las que no se usan", estado: ing ? semaforo(suscr / ing, 0.02, 0.04) : "" })}
+    ${tarjetaKpi({ titulo: "Costos variables", valor: pctTxt(cos ? variables / cos : NaN), detalle: `${clp2(variables)} de ${clp2(cos)} cambian cada mes`, ref: "Lo variable es donde m\xE1s se puede ahorrar" })}
+    ${pres.length ? tarjetaKpi({ titulo: "Presupuestos cumplidos", valor: `${presOk} de ${pres.length}`, detalle: "\xC1reas dentro de su tope este mes", estado: presOk === pres.length ? "ok" : presOk >= pres.length / 2 ? "warn" : "bad" }) : ""}
+    ${tarjetaKpi({ titulo: "Pendientes", valor: `${porPagar} por pagar`, detalle: `${liqPend ? `${clp2(liqPend)} en transferencias sin confirmar \xB7 ` : ""}${deudaFam ? `${clp2(deudaFam)} en pr\xE9stamos familiares vigentes` : "sin pr\xE9stamos vigentes"}`, estado: porPagar || liqPend ? "warn" : "ok" })}
+  </div>
+
+  <div class="sec-t"><h2>Ingresos y costos, \xFAltimos ${MESES_DASH} meses</h2></div>
+  <section class="card">
+    <div class="chips u-mb8"><span class="chip"><i class="dot ingreso"></i> Ingresos</span><span class="chip"><i class="dot costo"></i> Costos compartidos</span><span class="chip">% = carga del hogar</span></div>
+    ${tendencia}
+  </section>
+
+  <div class="sec-t"><h2>\xBFEn qu\xE9 se va el dinero?</h2><small>${mesLabel2(S.mes)}</small></div>
+  <section class="card list">${catList.length ? catList.map(([cat, v]) => `<div class="row"><div class="grow"><b>${esc2(cat)}</b>
+      <div class="bar"><div class="bar-fill" data-w="${v / maxC * 100}"></div></div></div>
+      <div class="end"><b>${clp2(v)}</b><br><small>${pctTxt(cos ? v / cos : NaN)}</small></div></div>`).join("") : `<div class="empty">${nugget("curioso", { tam: "md", anim: "ladeo" })}<p>Sin costos pagados este mes todav\xEDa.</p></div>`}</section>
+
+  <div class="sec-t"><h2>Equidad entre integrantes</h2></div>
+  <section class="card list">${equidad}</section>
+  <p class="muted"><small>${I.info} Las referencias son reglas generales de finanzas personales (50/30/20, vivienda hasta 30% del ingreso), no una evaluaci\xF3n profesional. "Queda despu\xE9s de costos" no incluye los gastos personales de cada uno.</small></p>`;
   }
   function vPresupuestos() {
     const b = balance();
@@ -2910,6 +3064,7 @@
       S.sub = el.dataset.t;
       render();
       scrollTo(0, 0);
+      if (S.sub === "dashboard") cargarHistorico();
     },
     volver: () => {
       S.sub = null;
@@ -3011,6 +3166,7 @@
     verArchivo: (el) => verArchivo(el.dataset.p),
     nuevoCosto: () => sheetCosto(),
     editarCosto: (el) => sheetCosto(S.db.costos.find((c) => c.id === el.dataset.id)),
+    sugerirCambio: (el) => sheetCosto(S.db.costos.find((c) => c.id === el.dataset.id), "sugerir"),
     verCosto: (el) => sheetVerCosto(el.dataset.id),
     filtroCostos: (el) => {
       S.filtroCostos = el.dataset.f;
@@ -3120,7 +3276,7 @@
       }).catch((e) => toast(e.message, true));
     },
     ingreso: (fd) => guardar(() => guardarIngreso(fd), "Ingreso guardado"),
-    costo: (fd) => guardar(() => guardarCosto(fd), fd.get("emergencia") === "on" ? "Emergencia registrada y aprobada" : "Enviado a aprobaci\xF3n"),
+    costo: (fd) => guardar(() => guardarCosto(fd), fd.get("emergencia") === "on" ? "Emergencia registrada y aprobada" : fd.get("modo") === "sugerir" ? "Sugerencia enviada: los dem\xE1s deben aprobarla" : "Enviado a aprobaci\xF3n"),
     pago: (fd) => guardar(() => guardarPago(fd), "Pago registrado"),
     voto: (fd) => guardar(() => guardarVoto(fd), "Listo"),
     cierre: (fd) => guardar(async () => {
