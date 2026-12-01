@@ -642,19 +642,23 @@ function vCostos() {
   if (f === 'baja') lista = lista.filter((c) => c.estado === 'aprobado' && c.mes_fin && c.mes_fin < S.mes || ['rechazado', 'archivado'].includes(c.estado));
   const grupos = {};
   for (const c of lista) (grupos[c.categoria] ||= []).push(c);
-  const totalEst = lista.filter((c) => C.costoActivoEnMes(c, S.mes)).reduce((s, c) => s + (C.esProvision(c) ? C.provisionMensual(c, S.rates) : c.periodicidad === 'unico' ? 0 : c.variable && !(Number(c.monto) > 0) ? Number(ultimoPago(c.id)?.monto_clp || 0) : C.aCLP(c.monto, c.moneda, S.rates)), 0);
+  const totalEst = lista.filter((c) => C.costoActivoEnMes(c, S.mes)).reduce((s, c) => s + (C.esProvision(c) ? C.provisionMensual(c, S.rates) : c.periodicidad === 'unico' ? 0
+    : (c.variable && !(Number(c.monto) > 0) ? Number(ultimoPago(c.id)?.monto_clp || 0) : C.aCLP(c.monto, c.moneda, S.rates)) * (c.periodicidad === 'semanal' ? C.semanasDelMes(S.mes) : 1)), 0);
   return `
   <div class="seg">${[['activos', 'Vigentes'], ['pendientes', 'Por aprobar'], ['anuales', 'Anuales'], ['baja', 'De baja'], ['todos', 'Todos']].map(([k, t]) => `<button class="${f === k ? 'on' : ''}" data-a="filtroCostos" data-f="${k}">${t}</button>`).join('')}</div>
   ${f === 'activos' ? `<section class="card"><div class="grid2"><div class="kpi"><small>Costo mensual estimado</small><b>${clp(totalEst)}</b></div><div class="kpi"><small>Pagado este mes</small><b>${clp(pagosMes.reduce((s, p) => s + Number(p.monto_clp), 0))}</b></div></div></section>` : ''}
   ${Object.keys(grupos).length ? Object.entries(grupos).sort().map(([cat, cs]) => `
     <div class="sec-t"><h2>${esc(cat)}</h2><small>${cs.length}</small></div>
     <section class="card list">${cs.map((c) => {
-      const pagado = pagosMes.filter((p) => p.costo_id === c.id).reduce((s, p) => s + Number(p.monto_clp), 0);
+      const pagosC = pagosMes.filter((p) => p.costo_id === c.id);
+      const pagado = pagosC.reduce((s, p) => s + Number(p.monto_clp), 0);
+      const semanal = c.periodicidad === 'semanal' && c.estado === 'aprobado' && C.costoActivoEnMes(c, S.mes)
+        ? `<span class="chip ${pagosC.length >= C.semanasDelMes(S.mes, true) ? 'ok' : 'warn'}">${pagosC.length} de ${C.semanasDelMes(S.mes)} semanas</span>` : '';
       const vence = C.vencePagoEnMes(c, S.mes);
       return `<div class="row tap" data-a="verCosto" data-id="${c.id}">
         <div class="ico">${c.emergencia ? I.alert : I.receipt}</div>
         <div class="grow"><b>${esc(c.nombre)}</b><small>${esc(C.PERIODO_TXT[c.periodicidad])}${C.esProvision(c) ? ` · provisión ${clp(C.provisionMensual(c, S.rates))}/mes` : ''}${c.beneficiarios?.length ? ' · solo ' + c.beneficiarios.map(nombre).join(', ') : ''}</small>
-          <div class="chips u-mt4">${c.variable ? '<span class="chip info">Variable</span>' : ''}${c.estado !== 'aprobado' ? estadoChip(c.estado) : pagado ? `<span class="chip ok">Pagado ${clp(pagado)}</span>` : vence ? '<span class="chip warn">Por pagar</span>' : ''}${c.emergencia ? '<span class="chip bad">Emergencia</span>' : ''}</div></div>
+          <div class="chips u-mt4">${c.variable ? '<span class="chip info">Variable</span>' : ''}${semanal}${c.estado !== 'aprobado' ? estadoChip(c.estado) : pagado ? `<span class="chip ok">Pagado ${clp(pagado)}</span>` : vence ? '<span class="chip warn">Por pagar</span>' : ''}${c.emergencia ? '<span class="chip bad">Emergencia</span>' : ''}</div></div>
         <div class="end"><b>${montoCosto(c)}</b>${c.moneda !== 'CLP' && Number(c.monto) > 0 ? `<br><small>≈ ${clp(C.aCLP(c.monto, c.moneda, S.rates))}</small>` : ''}</div></div>`;
     }).join('')}</section>`).join('') : `<div class="empty">${N.nugget('sofa', { tam: 'md', anim: 'ladeo' })}<p>No hay costos en esta vista.<br><small>Nugget descansa, por ahora 😺</small></p></div>`}
   <button class="fab" data-a="nuevoCosto" aria-label="Nuevo costo">${I.plus}</button>`;
@@ -672,7 +676,7 @@ function sheetCosto(c) {
       <label class="f"><span id="lbl-monto">${r.variable ? 'Monto estimado (opcional)' : 'Monto'}</span><input type="number" name="monto" step="any" min="0" ${r.variable ? '' : 'required'} inputmode="decimal" value="${esc(r.variable && !Number(r.monto) ? '' : r.monto ?? '')}" placeholder="${r.variable ? 'Ej: lo que suele costar' : ''}"></label></div>
     <label class="switch-row"><span><b>Monto variable</b><br><small>Se paga siempre, pero el monto cambia (luz, agua, supermercado…). El monto real se ingresa al registrar cada pago.</small></span><span class="switch"><input type="checkbox" name="variable" data-change="variable" ${r.variable ? 'checked' : ''}><span></span></span></label>
     <label class="f">¿Cada cuánto se paga?<select name="periodicidad" data-change="periodicidad">${Object.entries(C.PERIODO_TXT).map(([k, v]) => `<option value="${k}" ${r.periodicidad === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-    <div id="bloque-periodico" class="${['mensual', 'unico'].includes(r.periodicidad) ? 'hide' : ''}">
+    <div id="bloque-periodico" class="${['semanal', 'mensual', 'unico'].includes(r.periodicidad) ? 'hide' : ''}">
       <label class="f">Mes en que vence<select name="mes_vencimiento">${C.MESES.map((m, i) => `<option value="${i + 1}" ${Number(r.mes_vencimiento) === i + 1 ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" name="provisionar" ${r.provisionar !== false ? 'checked' : ''}> Ahorrar mes a mes (provisión) para tener el dinero listo al vencimiento</label>
     </div>
@@ -698,7 +702,7 @@ async function guardarCosto(fd) {
     nombre: fd.get('nombre').trim(), categoria: fd.get('categoria'), periodicidad: per, moneda: fd.get('moneda'),
     variable: fd.get('variable') === 'on', monto: Number(fd.get('monto')) || 0, beneficiarios: bens.length === activos().length ? [] : bens,
     pagador_habitual: fd.get('pagador_habitual'), mes_inicio: fd.get('mes_inicio'),
-    mes_vencimiento: ['mensual', 'unico'].includes(per) ? null : Number(fd.get('mes_vencimiento')),
+    mes_vencimiento: ['semanal', 'mensual', 'unico'].includes(per) ? null : Number(fd.get('mes_vencimiento')),
     provisionar: fd.get('provisionar') === 'on', nota: String(fd.get('nota') || '').slice(0, 500),
     vence_aprobacion: new Date(Date.now() + plazo * 86400000).toISOString(),
   };
@@ -771,6 +775,7 @@ function sheetPago(costoId) {
     ${campoArchivo('pago')}
     <div class="inline"><label class="f w30">Moneda${selectMoneda(c.moneda)}</label>
       <label class="f">Monto pagado${c.variable ? `<small>Monto variable: ingresa lo que pagaste este mes${ultimoPago(c.id) ? ` (último pago: ${clp(ultimoPago(c.id).monto_clp)})` : ''}</small>` : ''}<input type="number" name="monto" step="any" min="0" required inputmode="decimal" value="${c.variable ? '' : esc(c.monto)}" ${c.variable ? 'placeholder="Monto de la boleta"' : ''}></label></div>
+    ${c.periodicidad === 'semanal' ? `<div class="alert info">${I.calendar}<span>Costo <b>semanal</b>: registra un pago por semana (llevas ${S.db.pagos.filter((p) => p.costo_id === c.id && p.mes === S.mes).length} de ${C.semanasDelMes(S.mes)} este mes). Al cierre del mes se suman todos y se ajustan en el balance.</span></div>` : ''}
     <label class="f">Fecha de pago<input type="date" name="fecha" required value="${defaultFecha(S.mes)}"></label>
     <label class="f">¿Quién pagó?<select name="pagado_por">${pagadorOpts(c.pagador_habitual === COMUN ? COMUN : S.yo.id)}</select></label>
     <label class="f">Nota<input type="text" name="nota" maxlength="300"></label>
@@ -1733,7 +1738,7 @@ document.addEventListener('change', (e) => {
     $('#lbl-monto').textContent = v ? 'Monto estimado (opcional)' : 'Monto';
     if (inp) { inp.required = !v; inp.placeholder = v ? 'Ej: lo que suele costar' : ''; }
   }
-  if (k === 'periodicidad') $('#bloque-periodico')?.classList.toggle('hide', ['mensual', 'unico'].includes(e.target.value));
+  if (k === 'periodicidad') $('#bloque-periodico')?.classList.toggle('hide', ['semanal', 'mensual', 'unico'].includes(e.target.value));
   if (k === 'prefPush') (async () => {
     const sub = await suscripcionActual(); const fila = sub && S.db.push_subs.find((x) => x.endpoint === sub.endpoint);
     if (!fila) return;
