@@ -1160,6 +1160,53 @@ function tarjetaKpi({ titulo, valor, detalle, ref, estado }) {
     ${detalle ? `<p><small>${detalle}</small></p>` : ''}${ref ? `<p class="ref"><small>${ref}</small></p>` : ''}</div>`;
 }
 
+// ---------- gráficos SVG (sin librerías: la CSP solo permite código propio) ----------
+const clpCorto = (n) => {
+  const v = Math.abs(Number(n) || 0); const sg = n < 0 ? '−' : '';
+  if (v >= 1e6) return `${sg}$${(v / 1e6).toLocaleString('es-CL', { maximumFractionDigits: v >= 1e7 ? 0 : 1 })}M`;
+  if (v >= 1e3) return `${sg}$${Math.round(v / 1e3).toLocaleString('es-CL')}k`;
+  return `${sg}$${Math.round(v)}`;
+};
+// Torta (dona): partes [{nombre, valor, cls}], con espacio de 2px entre porciones y total al centro
+function graficoDona(partes, centroArriba, centroAbajo) {
+  const total = partes.reduce((s, p) => s + p.valor, 0);
+  const R = 70; const C = 2 * Math.PI * R; const gap = partes.length > 1 ? 2.5 : 0;
+  let acc = 0;
+  const arcos = total > 0 ? partes.map((p) => {
+    const largo = (p.valor / total) * C;
+    const dash = Math.max(0, largo - gap);
+    const off = -acc; acc += largo;
+    return `<circle class="arc ${p.cls}" cx="100" cy="100" r="${R}" stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 100 100)" data-tip="${esc(p.nombre)}: ${clp(p.valor)} (${pct(p.valor / total)})"><title>${esc(p.nombre)}: ${clp(p.valor)}</title></circle>`;
+  }).join('') : `<circle class="arc vacio" cx="100" cy="100" r="${R}"/>`;
+  return `<svg class="dona" viewBox="0 0 200 200" role="img" aria-label="${esc(centroAbajo)}">${arcos}
+    <text x="100" y="98" class="dona-v">${esc(centroArriba)}</text><text x="100" y="120" class="dona-t">${esc(centroAbajo)}</text></svg>`;
+}
+function leyenda(partes, total) {
+  return `<ul class="leyenda">${partes.map((p) => `<li data-tip="${esc(p.nombre)}: ${clp(p.valor)}"><i class="sw ${p.cls}"></i><span>${esc(p.nombre)}</span><b>${clp(p.valor)}</b><small>${total ? pct(p.valor / total) : '–'}</small></li>`).join('')}</ul>`;
+}
+// Columnas agrupadas: un eje, varias series; la cifra exacta aparece al tocar
+function graficoColumnas(etiquetas, series, marcar = -1) {
+  const W = 340; const H = 190; const L = 40; const B = 24; const T = 8;
+  const max = Math.max(1, ...series.flatMap((s) => s.valores));
+  const paso = Math.pow(10, Math.floor(Math.log10(max))); const tope = Math.ceil(max / paso) * paso;
+  const y = (v) => T + (H - T - B) * (1 - v / tope);
+  const grupo = (W - L - 4) / etiquetas.length; const bw = Math.min(16, (grupo - 10) / series.length - 2);
+  const lineas = [0, 0.5, 1].map((f) => `<line class="grid" x1="${L}" x2="${W - 2}" y1="${y(tope * f)}" y2="${y(tope * f)}"/><text class="eje" x="${L - 5}" y="${y(tope * f) + 3}">${clpCorto(tope * f)}</text>`).join('');
+  const barras = etiquetas.map((et, i) => {
+    const x0 = L + i * grupo + (grupo - series.length * (bw + 2)) / 2;
+    return series.map((s, k) => {
+      const v = s.valores[i] || 0; const x = x0 + k * (bw + 2); const top = y(v); const h = H - B - top;
+      const r = Math.min(4, h);
+      const d = h <= 0 ? '' : `M${x},${H - B} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${H - B} Z`;
+      return d ? `<path class="col ${s.cls}" d="${d}" data-tip="${esc(et)} · ${esc(s.nombre)}: ${clp(v)}"><title>${esc(s.nombre)}: ${clp(v)}</title></path>` : '';
+    }).join('') + `<rect class="hit" x="${L + i * grupo}" y="${T}" width="${grupo}" height="${H - T - B}" data-tip="${esc(et)} · ${series.map((s) => `${s.nombre}: ${clp(s.valores[i] || 0)}`).join(' · ')}"/>`
+      + `<text class="eje x${i === marcar ? ' on' : ''}" x="${L + i * grupo + grupo / 2}" y="${H - 8}">${esc(et)}</text>`;
+  }).join('');
+  return `<svg class="cols" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(series.map((s) => s.nombre).join(' y '))} por mes">${lineas}<line class="base" x1="${L}" x2="${W - 2}" y1="${H - B}" y2="${H - B}"/>${barras}</svg>`;
+}
+const leyendaSimple = (series) => `<div class="chips u-mb8">${series.map((s) => `<span class="chip"><i class="sw ${s.cls}"></i> ${esc(s.nombre)}</span>`).join('')}</div>`;
+const tipBox = () => '<p class="tip" aria-live="polite"><small>Toca el gráfico para ver las cifras</small></p>';
+
 function vDashboard() {
   const b = balance();
   const meses = mesesDash();
@@ -1172,79 +1219,125 @@ function vDashboard() {
   const pVivienda = ing ? vivienda / ing : NaN;
   const libre = ing - cos;
   const pLibre = ing ? libre / ing : NaN;
-  // solo se compara si el mes anterior tiene datos reales (ingresos y pagos registrados)
   const antOk = ant && ant.totalIngresos > 0 && ant.items.some((it) => it.tipo === 'pago');
   const varMes = antOk && ant.totalCostos ? cos / ant.totalCostos - 1 : NaN;
+  const cargaAnt = antOk && ant.totalIngresos ? ant.totalCostos / ant.totalIngresos : NaN;
   const suscr = cats.Suscripciones || 0;
-  const variables = b.items.filter((it) => S.db.costos.find((c) => c.id === it.costo_id)?.variable).reduce((s, it) => s + it.monto, 0);
+  const costoDe = (id) => S.db.costos.find((c) => c.id === id);
   const provs = S.db.costos.filter((c) => C.esProvision(c) && c.estado === 'aprobado' && C.costoActivoEnMes(c, S.mes));
   const fondo = provs.reduce((s, c) => s + Math.max(0, C.fondoProvision(c, S.db.pagos, S.mes, S.rates)), 0);
   const cuotaProv = provs.reduce((s, c) => s + C.provisionMensual(c, S.rates), 0);
   const pres = S.db.presupuestos.filter((p) => p.monto_mensual > 0);
-  const presOk = pres.filter((p) => (cats[p.categoria] || 0) <= p.monto_mensual).length;
   const porPagar = (b.avisos || []).filter((a) => a.tipo === 'por_pagar').length;
   const deudaFam = S.db.prestamos.filter((p) => p.estado === 'aprobado').reduce((s, p) => s + C.saldoPrestamo(p, C.mesActual()), 0);
   const liqPend = S.db.liquidaciones.filter((l) => l.estado !== 'confirmada').reduce((s, l) => s + Number(l.monto), 0);
-  const sinIngresos = !ing;
 
-  // tendencia
-  const maxT = Math.max(1, ...hist.map((h) => Math.max(h.b.totalIngresos || 0, h.b.totalCostos || 0)));
-  const tendencia = hist.map(({ mes, b: x }) => {
-    const c = x.totalIngresos ? x.totalCostos / x.totalIngresos : NaN;
-    return `<div class="tend-row${mes === S.mes ? ' on' : ''}"><span class="tend-m">${C.MESES[Number(mes.slice(5)) - 1].slice(0, 3)}</span>
-      <div class="tend-bars"><div class="bar thin"><div class="bar-fill ingreso" data-w="${(x.totalIngresos || 0) / maxT * 100}"></div></div>
-      <div class="bar thin"><div class="bar-fill costo" data-w="${(x.totalCostos || 0) / maxT * 100}"></div></div></div>
-      <span class="tend-v"><b>${pctTxt(c)}</b><small>${clp(x.totalCostos)}</small></span></div>`;
-  }).join('');
-  // categorías
-  const catList = Object.entries(cats).sort((a, z) => z[1] - a[1]);
-  const maxC = Math.max(1, ...catList.map(([, v]) => v));
-  // equidad por integrante
+  // 1) torta por categoría: 5 mayores + "Otros"
+  const catOrden = Object.entries(cats).sort((a, z) => z[1] - a[1]);
+  const top = catOrden.slice(0, 5).map(([n, v], i) => ({ nombre: n, valor: v, cls: `s${i + 1}` }));
+  const resto = catOrden.slice(5).reduce((s, [, v]) => s + v, 0);
+  const partesCat = resto > 0 ? [...top, { nombre: `Otros (${catOrden.length - 5})`, valor: resto, cls: 'sotros' }] : top;
+  // 2) torta fijo / variable / ahorro anual
+  const tipoCosto = { fijo: 0, variable: 0, prov: 0 };
+  for (const it of b.items) {
+    if (it.tipo === 'provision') tipoCosto.prov += it.monto;
+    else if (costoDe(it.costo_id)?.variable) tipoCosto.variable += it.monto;
+    else tipoCosto.fijo += it.monto;
+  }
+  const partesTipo = [
+    { nombre: 'Fijos', valor: tipoCosto.fijo, cls: 's1' },
+    { nombre: 'Variables', valor: tipoCosto.variable, cls: 's2' },
+    { nombre: 'Ahorro anual', valor: tipoCosto.prov, cls: 's3' },
+  ].filter((p) => p.valor > 0);
+  // 3) top 5 costos
+  const porCosto = {};
+  for (const it of b.items) { const k = it.costo_id; porCosto[k] = porCosto[k] || { nombre: costoDe(k)?.nombre || it.nombre, valor: 0 }; porCosto[k].valor += it.monto; }
+  const top5 = Object.values(porCosto).sort((a, z) => z.valor - a.valor).slice(0, 5);
+  const maxTop = Math.max(1, ...top5.map((x) => x.valor));
+  // 4) columnas 6 meses
+  const etiquetas = hist.map((h) => { const n = C.MESES[Number(h.mes.slice(5)) - 1]; return n[0].toUpperCase() + n.slice(1, 3); });
+  const serieCols = [
+    { nombre: 'Ingresos', cls: 's1', valores: hist.map((h) => h.b.totalIngresos || 0) },
+    { nombre: 'Costos compartidos', cls: 's2', valores: hist.map((h) => h.b.totalCostos || 0) },
+  ];
+  // 5) equidad: % de ingresos vs % de aporte por integrante
+  const serieEq = [{ nombre: 'Parte de los ingresos', cls: 's1' }, { nombre: 'Parte de los costos que aporta', cls: 's2' }];
   const equidad = activos().map((m) => {
-    const pi = ing ? (b.ingresos[m.id] || 0) / ing : NaN;
-    const pa = cos ? (b.cuota[m.id] || 0) / cos : NaN;
-    return `<div class="row">${av(m.id, 'sm')}<div class="grow"><b>${esc(m.nombre)}</b>
-      <small>Gana el ${pctTxt(pi)} del hogar · aporta el ${pctTxt(pa)} de los costos</small></div>
-      <div class="end">${puedeVerIngresos(m.id) ? `<small>Le queda</small><br><b>${clp(b.libre[m.id])}</b>` : '<small>privado</small>'}</div></div>`;
+    const pi = ing ? (b.ingresos[m.id] || 0) / ing : 0;
+    const pa = cos ? (b.cuota[m.id] || 0) / cos : 0;
+    return `<div class="eq-row">${av(m.id, 'sm')}<div class="grow"><b>${esc(m.nombre)}</b>
+      <div class="bar thin" data-tip="${esc(m.nombre)} gana el ${pct(pi)} de los ingresos del hogar"><div class="bar-fill s1" data-w="${pi * 100}"></div></div>
+      <div class="bar thin" data-tip="${esc(m.nombre)} aporta el ${pct(pa)} de los costos"><div class="bar-fill s2" data-w="${pa * 100}"></div></div></div>
+      <div class="end"><small>${pct(pi)} / ${pct(pa)}</small>${puedeVerIngresos(m.id) ? `<br><small>Le queda</small> <b>${clpCorto(b.libre[m.id])}</b>` : ''}</div></div>`;
   }).join('');
 
+  const est = semaforo(carga, 0.5, 0.65);
   return `
   ${S.cargandoDash ? `<p class="muted u-center"><small><span class="spinner dark"></span> Cargando meses anteriores…</small></p>` : ''}
-  ${sinIngresos ? `<div class="alert warn">${I.alert}<span>Aún no hay ingresos registrados en ${mesLabel(S.mes).toLowerCase()}: los porcentajes sobre ingresos aparecerán cuando se registren.</span></div>` : ''}
+  ${!ing ? `<div class="alert warn">${I.alert}<span>Aún no hay ingresos registrados en ${mesLabel(S.mes).toLowerCase()}: los porcentajes sobre ingresos aparecerán cuando se registren.</span></div>` : ''}
   <section class="card hero dash-hero">
-    <small class="t-hero">Carga del hogar en ${mesLabel(S.mes).toLowerCase()}</small>
-    <div class="big">${pctTxt(carga)}</div>
-    <small>de los ingresos se va en costos compartidos (${clp(cos)} de ${clp(ing)})</small>
-    <div class="bar u-mt12"><div class="bar-fill blanco" data-w="${Math.min(100, (carga || 0) * 100)}"></div></div>
-    <small class="u-mt4 blk">Referencia: hasta 50% en necesidades (regla 50/30/20)</small>
+    <small class="t-hero">Carga del hogar · ${mesLabel(S.mes).toLowerCase()}</small>
+    <div class="hero-fila"><div class="big">${pctTxt(carga)}</div>
+      ${Number.isFinite(cargaAnt) ? `<span class="delta">${carga > cargaAnt ? '▲' : '▼'} ${pct(Math.abs(carga - cargaAnt))} pts vs mes anterior</span>` : ''}</div>
+    <small>de los ingresos se va en costos compartidos: ${clp(cos)} de ${clp(ing)}</small>
+    <div class="meta"><div class="bar"><div class="bar-fill blanco" data-w="${Math.min(100, (carga || 0) * 100)}"></div></div><i class="marca50" aria-hidden="true"></i></div>
+    <small class="blk u-mt4">${est ? `${SEM_TXT[est]} · ` : ''}la línea marca el 50% recomendado para necesidades (regla 50/30/20)</small>
   </section>
 
   <div class="kpi-grid">
-    ${tarjetaKpi({ titulo: 'Vivienda / ingresos', valor: pctTxt(pVivienda), detalle: `${clp(vivienda)} en vivienda y gastos comunes`, ref: 'Referencia: hasta 30%', estado: semaforo(pVivienda, 0.30, 0.40) })}
-    ${tarjetaKpi({ titulo: 'Queda después de costos', valor: clp(libre), detalle: `${pctTxt(pLibre)} de los ingresos, antes de gastos personales`, ref: 'Referencia: 50% o más para gastos personales y ahorro', estado: semaforo(pLibre, 0.5, 0.35, true) })}
-    ${tarjetaKpi({ titulo: 'Costos vs mes anterior', valor: Number.isFinite(varMes) ? `${varMes > 0 ? '+' : ''}${pct(varMes)}` : '–', detalle: antOk ? `${clp(ant.totalCostos)} en ${mesLabel(C.addMes(S.mes, -1)).toLowerCase()}` : 'Sin datos suficientes del mes anterior', estado: semaforo(varMes, 0.05, 0.15) })}
-    ${tarjetaKpi({ titulo: 'Fondo de provisiones', valor: clp(fondo), detalle: `${provs.length} gasto${provs.length === 1 ? '' : 's'} no mensual${provs.length === 1 ? '' : 'es'} · ahorro de ${clp(cuotaProv)}/mes`, ref: 'Dinero apartado para patentes, seguros anuales, etc.' })}
-    ${tarjetaKpi({ titulo: 'Suscripciones', valor: `${clp(suscr)}/mes`, detalle: `${clp(suscr * 12)} al año`, ref: 'Revisa las que no se usan', estado: ing ? semaforo(suscr / ing, 0.02, 0.04) : '' })}
-    ${tarjetaKpi({ titulo: 'Costos variables', valor: pctTxt(cos ? variables / cos : NaN), detalle: `${clp(variables)} de ${clp(cos)} cambian cada mes`, ref: 'Lo variable es donde más se puede ahorrar' })}
-    ${pres.length ? tarjetaKpi({ titulo: 'Presupuestos cumplidos', valor: `${presOk} de ${pres.length}`, detalle: 'Áreas dentro de su tope este mes', estado: presOk === pres.length ? 'ok' : presOk >= pres.length / 2 ? 'warn' : 'bad' }) : ''}
-    ${tarjetaKpi({ titulo: 'Pendientes', valor: `${porPagar} por pagar`, detalle: `${liqPend ? `${clp(liqPend)} en transferencias sin confirmar · ` : ''}${deudaFam ? `${clp(deudaFam)} en préstamos familiares vigentes` : 'sin préstamos vigentes'}`, estado: porPagar || liqPend ? 'warn' : 'ok' })}
+    ${tarjetaKpi({ titulo: 'Le queda al hogar', valor: clpCorto(libre), detalle: `${pctTxt(pLibre)} de los ingresos, para gastos personales y ahorro`, estado: semaforo(pLibre, 0.5, 0.35, true) })}
+    ${tarjetaKpi({ titulo: 'Vivienda / ingresos', valor: pctTxt(pVivienda), detalle: `${clpCorto(vivienda)} · referencia: hasta 30%`, estado: semaforo(pVivienda, 0.30, 0.40) })}
+    ${tarjetaKpi({ titulo: 'Costos vs mes anterior', valor: Number.isFinite(varMes) ? `${varMes > 0 ? '+' : ''}${pct(varMes)}` : '–', detalle: antOk ? `${clpCorto(ant.totalCostos)} el mes pasado` : 'Sin datos del mes anterior', estado: semaforo(varMes, 0.05, 0.15) })}
+    ${tarjetaKpi({ titulo: 'Fondo para gastos anuales', valor: clpCorto(fondo), detalle: `${provs.length} gasto${provs.length === 1 ? '' : 's'} · ${clpCorto(cuotaProv)}/mes` })}
+    ${tarjetaKpi({ titulo: 'Suscripciones', valor: `${clpCorto(suscr)}/mes`, detalle: `${clpCorto(suscr * 12)} al año`, estado: ing ? semaforo(suscr / ing, 0.02, 0.04) : '' })}
+    ${tarjetaKpi({ titulo: 'Pendientes', valor: `${porPagar} por pagar`, detalle: [liqPend ? `${clpCorto(liqPend)} por confirmar` : '', deudaFam ? `${clpCorto(deudaFam)} en préstamos` : ''].filter(Boolean).join(' · ') || 'Sin transferencias ni préstamos pendientes', estado: porPagar || liqPend ? 'warn' : 'ok' })}
   </div>
 
-  <div class="sec-t"><h2>Ingresos y costos, últimos ${MESES_DASH} meses</h2></div>
-  <section class="card">
-    <div class="chips u-mb8"><span class="chip"><i class="dot ingreso"></i> Ingresos</span><span class="chip"><i class="dot costo"></i> Costos compartidos</span><span class="chip">% = carga del hogar</span></div>
-    ${tendencia}
+  <section class="card chart">
+    <h2>¿En qué se va el dinero?</h2><p class="muted"><small>Costos compartidos de ${mesLabel(S.mes).toLowerCase()} por categoría</small></p>
+    ${partesCat.length ? `<div class="dona-wrap">${graficoDona(partesCat, clpCorto(cos), 'en costos')}${leyenda(partesCat, cos)}</div>`
+      : `<div class="empty">${N.nugget('curioso', { tam: 'md', anim: 'ladeo' })}<p>Sin costos pagados este mes todavía.</p></div>`}
+    ${tipBox()}
   </section>
 
-  <div class="sec-t"><h2>¿En qué se va el dinero?</h2><small>${mesLabel(S.mes)}</small></div>
-  <section class="card list">${catList.length ? catList.map(([cat, v]) => `<div class="row"><div class="grow"><b>${esc(cat)}</b>
-      <div class="bar"><div class="bar-fill" data-w="${v / maxC * 100}"></div></div></div>
-      <div class="end"><b>${clp(v)}</b><br><small>${pctTxt(cos ? v / cos : NaN)}</small></div></div>`).join('')
-    : `<div class="empty">${N.nugget('curioso', { tam: 'md', anim: 'ladeo' })}<p>Sin costos pagados este mes todavía.</p></div>`}</section>
+  <section class="card chart">
+    <h2>Ingresos y costos, últimos ${MESES_DASH} meses</h2>
+    ${leyendaSimple(serieCols)}
+    ${graficoColumnas(etiquetas, serieCols, etiquetas.length - 1)}
+    <div class="carga-fila">${hist.map((h) => { const c = h.b.totalIngresos ? h.b.totalCostos / h.b.totalIngresos : NaN; return `<span class="${semaforo(c, 0.5, 0.65)}">${pctTxt(c)}</span>`; }).join('')}</div>
+    <p class="muted u-center"><small>Fila de abajo: carga del hogar de cada mes (costos ÷ ingresos)</small></p>
+    ${tipBox()}
+  </section>
 
-  <div class="sec-t"><h2>Equidad entre integrantes</h2></div>
-  <section class="card list">${equidad}</section>
-  <p class="muted"><small>${I.info} Las referencias son reglas generales de finanzas personales (50/30/20, vivienda hasta 30% del ingreso), no una evaluación profesional. "Queda después de costos" no incluye los gastos personales de cada uno.</small></p>`;
+  ${partesTipo.length ? `<section class="card chart">
+    <h2>Fijos, variables y ahorro anual</h2><p class="muted"><small>Fijos: mismo monto cada mes · Variables: cambian cada mes (ahí es donde más se puede ajustar) · Ahorro anual: lo que se aparta para patentes, seguros, etc.</small></p>
+    <div class="dona-wrap">${graficoDona(partesTipo, pctTxt(cos ? tipoCosto.variable / cos : NaN), 'variable')}${leyenda(partesTipo, cos)}</div>
+    ${tipBox()}
+  </section>` : ''}
+
+  ${top5.length ? `<section class="card chart">
+    <h2>Los 5 costos más grandes</h2><p class="muted"><small>${mesLabel(S.mes)}</small></p>
+    ${top5.map((x) => `<div class="hbar" data-tip="${esc(x.nombre)}: ${clp(x.valor)} (${pct(cos ? x.valor / cos : 0)} de los costos)"><span class="hbar-n">${esc(x.nombre)}</span>
+      <div class="bar"><div class="bar-fill s2" data-w="${x.valor / maxTop * 100}"></div></div><b>${clpCorto(x.valor)}</b></div>`).join('')}
+    ${tipBox()}
+  </section>` : ''}
+
+  ${pres.length ? `<section class="card chart">
+    <h2>Presupuestos del mes</h2><p class="muted"><small>Gasto contra el tope de cada área</small></p>
+    ${pres.map((p) => { const g = cats[p.categoria] || 0; const r = g / p.monto_mensual; const e = semaforo(r, 0.9, 1);
+      return `<div class="hbar" data-tip="${esc(p.categoria)}: ${clp(g)} de ${clp(p.monto_mensual)}"><span class="hbar-n">${esc(p.categoria)}</span>
+        <div class="bar"><div class="bar-fill ${e === 'ok' ? 'st-ok' : e === 'warn' ? 'warn' : 'bad'}" data-w="${Math.min(100, r * 100)}"></div></div><b>${pct(r)}</b></div>`; }).join('')}
+    <p class="muted"><small>Verde: bajo el 90% · Amarillo: cerca del tope · Rojo: sobre el tope</small></p>
+    ${tipBox()}
+  </section>` : ''}
+
+  <section class="card chart">
+    <h2>Equidad entre integrantes</h2><p class="muted"><small>Con la regla del hogar, quien gana más aporta más</small></p>
+    ${leyendaSimple(serieEq)}
+    ${equidad}
+    ${tipBox()}
+  </section>
+  <p class="muted"><small>${I.info} Las referencias son reglas generales de finanzas personales (50/30/20, vivienda hasta 30% del ingreso), no una evaluación profesional. "Le queda al hogar" no incluye los gastos personales de cada uno.</small></p>`;
 }
 
 
@@ -2035,6 +2128,16 @@ document.addEventListener('click', (e) => {
   if (!el || !A[el.dataset.a]) return;
   if (el.tagName === 'A') e.preventDefault();
   A[el.dataset.a](el, e);
+});
+// Gráficos: al tocar una porción o barra, su cifra aparece bajo el gráfico (sirve en el teléfono)
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-tip]');
+  const card = el?.closest('.chart');
+  if (!el || !card) return;
+  const tip = card.querySelector('.tip');
+  if (tip) tip.textContent = el.dataset.tip;
+  card.querySelectorAll('.sel').forEach((x) => x.classList.remove('sel'));
+  el.classList.add('sel');
 });
 document.addEventListener('submit', (e) => {
   const f = e.target.closest('form[data-form]');
