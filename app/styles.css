@@ -349,3 +349,7 @@ img.msg-av { border-radius: 50%; object-fit: cover; border: 2px solid var(--pri)
 .tend-v small { font-size: .72rem; }
 .spinner.dark { display: inline-block; width: 14px; height: 14px; border-width: 2px; border-color: var(--line); border-top-color: var(--pri); vertical-align: -2px; }
 .sec-t > span { display: flex; gap: 2px; flex-wrap: wrap; justify-content: flex-end; }
+
+/* ---------- Tickets ---------- */
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+textarea.copiable { width: 100%; font: 13px/1.4 ui-monospace, Menlo, monospace; }

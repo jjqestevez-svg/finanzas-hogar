@@ -67,6 +67,25 @@ function tiempoRestante(iso) {
 }
 function defaultFecha(mes) { return mes === C.mesActual() ? C.hoyISO() : `${mes}-${String(Math.min(C.ultimoDiaDelMes(mes), 28)).padStart(2, '0')}`; }
 
+// UF y dólar del día: se cargan una vez al día en el servidor y se guardan en la base.
+// La app arranca con los últimos valores guardados en el teléfono y nunca espera al Banco Central.
+function ratesGuardados() { try { return JSON.parse(localStorage.getItem('fh.rates')) || null; } catch { return null; } }
+function fijarRates(r) {
+  if (!r || !(Number(r.uf) > 0) || !(Number(r.usd) > 0)) return false;
+  S.rates = { ...r, uf: Number(r.uf), usd: Number(r.usd) };
+  if (r.fecha) S.ratesCache[r.fecha] = S.rates;
+  try { localStorage.setItem('fh.rates', JSON.stringify(S.rates)); } catch { /* sin almacenamiento */ }
+  return true;
+}
+function actualizarRates() {
+  const ind = S.db?.indicadores?.[0];
+  if (ind) fijarRates(ind);
+  if (S.rates?.fecha === C.hoyISO()) return;
+  // aún no están los del día (o la base no los tiene): se piden en segundo plano, sin bloquear
+  S.store.fn('indicadores', { query: { fecha: C.hoyISO() } })
+    .then((r) => { if (fijarRates(r) && S.db) render(); })
+    .catch(() => {});
+}
 async function ratesDe(fecha) {
   if (S.ratesCache[fecha]) return S.ratesCache[fecha];
   try {
@@ -92,10 +111,11 @@ function notificar(evento, detalle) {
 }
 
 async function recargar() {
-  S.db = await S.store.loadAll();
+  // datos y totales de ingresos en paralelo (antes iban uno tras otro)
+  const [db] = await Promise.all([S.store.loadAll(), cargarTotales(S.mes).catch(() => null)]);
+  S.db = db;
   S.yo = S.db.miembros.find((m) => m.id === S.session.userId && m.activo !== false);
   if (!S.yo) { const e = new Error('Acceso pendiente'); e.pendiente = true; throw e; }
-  await cargarTotales(S.mes);
 }
 async function cargarTotales(mes) {
   const [a, b] = await Promise.all([S.store.totales(mes), S.store.totales(C.addMes(mes, -1))]);
@@ -113,9 +133,11 @@ async function guardar(fn, okMsg) {
     cerrarSheet();
     if (okMsg) toast(okMsg);
     render();
+    return true;
   } catch (e) {
     toast(e.message || 'Ocurrió un error', true);
     if (btn) { btn.disabled = false; btn.innerHTML = txt; }
+    return false;
   } finally { S.busy = false; }
 }
 
@@ -142,7 +164,7 @@ async function boot() {
   });
   registrarSW();
   leerHash();
-  S.rates = await ratesDe(C.hoyISO());
+  S.rates = ratesGuardados();
   S.session = await S.store.session();
   if (S.session && Sec.sesionNoRecordadaExpirada(S.session.userId)) { await S.store.logout(); S.session = null; }
   if (!S.session) return vistaLogin();
@@ -159,6 +181,7 @@ async function entrar() {
     $('#app').innerHTML = `<div class="auth"><div class="alert bad">${I.alert}<span>${esc(e.message)}</span></div><button class="btn" data-a="salir">Cerrar sesión</button></div>`;
     return;
   }
+  actualizarRates();
   Sec.recordarPerfil({ email: S.yo.email, nombre: S.yo.nombre, color: S.yo.color });
   Sec.iniciarAutobloqueo(S.session.userId, () => vistaBloqueo());
   await procesarTacitos();
@@ -374,11 +397,11 @@ function render() {
   const pend = pendientesParaMi();
   const vistas = {
     inicio: vInicio, ingresos: vIngresos, costos: vCostos, chat: vChat, aprobar: vAprobar, balance: vBalance, mas: vMas,
-    dashboard: vDashboard, presupuestos: vPresupuestos, prestamos: vPrestamos, terceros: vTerceros, aportes: vAportes,
+    dashboard: vDashboard, tickets: vTickets, presupuestos: vPresupuestos, prestamos: vPrestamos, terceros: vTerceros, aportes: vAportes,
     cartola: vCartola, historial: vHistorial, config: vConfig,
   };
   const vista = vistas[S.sub || S.tab] || vInicio;
-  const conMes = !['aprobar', 'mas', 'historial', 'config', 'prestamos', 'chat'].includes(S.sub || S.tab);
+  const conMes = !['aprobar', 'mas', 'historial', 'config', 'prestamos', 'chat', 'tickets'].includes(S.sub || S.tab);
   const sinLeer = noLeidos();
   const cerrado = mesCerrado(S.mes);
   $('#app').innerHTML = `
@@ -400,7 +423,7 @@ function render() {
 }
 const TITULOS = {
   inicio: 'Inicio', ingresos: 'Ingresos', costos: 'Costos del hogar', chat: 'Chat familiar', aprobar: 'Aprobaciones', balance: 'Balance mensual',
-  mas: 'Más opciones', dashboard: 'Indicadores del hogar', presupuestos: 'Presupuestos', prestamos: 'Préstamos familiares', terceros: 'Gastos por otro',
+  mas: 'Más opciones', dashboard: 'Indicadores del hogar', tickets: 'Sugerencias y mejoras', presupuestos: 'Presupuestos', prestamos: 'Préstamos familiares', terceros: 'Gastos por otro',
   aportes: 'Cuenta común', cartola: 'Cartola y conciliación', historial: 'Historial', config: 'Configuración',
 };
 
@@ -433,6 +456,7 @@ function vInicio() {
   </section>
   ${ultimoDia && !mesCerrado(S.mes) ? `<div class="alert warn">${I.calendar}<span><b>Hoy es el último día del mes.</b> Revisa el balance y ciérralo.</span></div>` : ''}
   ${alertasSaldos()}
+  ${esAdmin() && ticketsNuevos() ? `<div class="alert info tap" data-a="sub" data-t="tickets">${I.ticket}<span><b>${ticketsNuevos()}</b> sugerencia${ticketsNuevos() > 1 ? 's nuevas' : ' nueva'} para la app. Toca para revisar.</span></div>` : ''}
   ${solic ? `<div class="alert warn tap" data-a="tab" data-t="aprobar">${I.users}<span><b>${solic}</b> persona${solic > 1 ? 's piden' : ' pide'} acceso al hogar. Toca para revisar.</span></div>` : ''}
   ${pend ? `<div class="alert info tap" data-a="tab" data-t="aprobar">${I.check}<span>Tienes <b>${pend}</b> solicitud${pend > 1 ? 'es' : ''} esperando tu aprobación.</span></div>` : ''}
   ${presu.map((p) => `<div class="alert ${p.sobre ? 'bad' : 'warn'}">${I.alert}<span>Presupuesto <b>${esc(p.categoria)}</b>: ${clp(p.gasto)} de ${clp(p.monto)} (${pct(p.gasto / p.monto)}).</span></div>`).join('')}
@@ -458,7 +482,7 @@ function vInicio() {
       <div class="grow"><b>${esc(c.nombre)}</b><small>${esc(c.categoria)} · ${esc(C.PERIODO_TXT[c.periodicidad])}</small></div>
       <div class="end"><b>${montoCosto(c)}</b><br><small class="pos">Pagar ›</small></div></div>`).join('')}
     ${porPagar.length > 8 ? `<button class="btn ghost block" data-a="tab" data-t="costos">Ver todos</button>` : ''}</section>` : ''}
-  <p class="muted u-center u-mt18"><small>UF ${C.num(S.rates?.uf)} · Dólar ${C.num(S.rates?.usd)} · ${esc(S.rates?.fuente || '')}</small></p>`;
+  <p class="muted u-center u-mt18"><small>UF ${C.num(S.rates?.uf)} · Dólar ${C.num(S.rates?.usd)}${S.rates?.fecha ? ` · al ${fechaTxt(S.rates.fecha)}` : ''} · ${esc(S.rates?.fuente || '')}</small></p>`;
 }
 function alertasSaldos() {
   const { pagar, confirmar } = misLiquidaciones();
@@ -1092,6 +1116,7 @@ async function guardarCierre(fd) {
 function vMas() {
   const items = [
     ['dashboard', I.chart, 'Indicadores', 'Dashboard con los KPI del hogar'],
+    ['tickets', I.ticket, 'Sugerencias', 'Propón cambios y mejoras a la app'],
     ['presupuestos', I.target, 'Presupuestos', 'Topes por área y provisiones anuales'],
     ['prestamos', I.hand, 'Préstamos', 'Pedir o aprobar apoyo familiar'],
     ['terceros', I.users, 'Gastos por otro', 'Lo que pagaste por otro integrante'],
@@ -1220,6 +1245,106 @@ function vDashboard() {
   <div class="sec-t"><h2>Equidad entre integrantes</h2></div>
   <section class="card list">${equidad}</section>
   <p class="muted"><small>${I.info} Las referencias son reglas generales de finanzas personales (50/30/20, vivienda hasta 30% del ingreso), no una evaluación profesional. "Queda después de costos" no incluye los gastos personales de cada uno.</small></p>`;
+}
+
+
+// ---------------------------------------------------------------------
+//  TICKETS · sugerencias de cambios y mejoras a la app
+// ---------------------------------------------------------------------
+const TK_TIPO = { mejora: ['✨', 'Mejora'], error: ['🐞', 'Algo no funciona'], idea: ['💡', 'Idea nueva'], pregunta: ['❓', 'Pregunta'] };
+const TK_ESTADO = {
+  nuevo: ['Nuevo', 'warn'], revisando: ['En revisión', 'info'], planificado: ['Planificado', 'info'],
+  en_progreso: ['En desarrollo', 'pri'], resuelto: ['Resuelto', 'ok'], descartado: ['Descartado', ''],
+};
+const tkAbierto = (t) => !['resuelto', 'descartado'].includes(t.estado);
+const ticketsNuevos = () => (S.db.tickets || []).filter((t) => t.estado === 'nuevo').length;
+const tkChip = (t) => `<span class="chip ${TK_ESTADO[t.estado]?.[1] || ''}">${TK_ESTADO[t.estado]?.[0] || esc(t.estado)}</span>`;
+const tkApoyos = (id) => S.db.ticket_apoyos.filter((a) => a.ticket_id === id);
+const tkComentarios = (id) => S.db.ticket_comentarios.filter((c) => c.ticket_id === id).sort((a, b) => String(a.creado).localeCompare(String(b.creado)));
+
+function vTickets() {
+  S.filtroTk = S.filtroTk || 'abiertos';
+  const f = S.filtroTk;
+  let lista = [...S.db.tickets];
+  if (f === 'abiertos') lista = lista.filter(tkAbierto);
+  if (f === 'cerrados') lista = lista.filter((t) => !tkAbierto(t));
+  if (f === 'mios') lista = lista.filter((t) => t.creado_por === S.yo.id);
+  // primero los nuevos, luego los con más apoyos, luego los más recientes
+  lista.sort((a, b) => (b.estado === 'nuevo') - (a.estado === 'nuevo') || tkApoyos(b.id).length - tkApoyos(a.id).length || String(b.creado).localeCompare(String(a.creado)));
+  return `
+  <p class="muted"><small>¿Algo que mejorar, algo que no funciona o una idea nueva? Déjalo aquí. ${esAdmin() ? 'Tú, como administrador, decides el estado de cada uno y respondes.' : `${esc(nombre(S.db.miembros.find((m) => m.rol === 'admin')?.id))} lo revisa y te responde aquí mismo.`}</small></p>
+  <div class="seg">${[['abiertos', 'Abiertos'], ['mios', 'Míos'], ['cerrados', 'Cerrados'], ['todos', 'Todos']].map(([k, t]) => `<button class="${f === k ? 'on' : ''}" data-a="filtroTk" data-f="${k}">${t}</button>`).join('')}</div>
+  ${esAdmin() && S.db.tickets.some(tkAbierto) ? `<button class="btn ghost block u-mt8" data-a="copiarTickets">${I.file} Copiar los abiertos para pedírselos a Claude</button>` : ''}
+  <section class="card list">${lista.length ? lista.map((t) => {
+    const ap = tkApoyos(t.id).length; const co = tkComentarios(t.id).length;
+    return `<div class="row tap" data-a="verTicket" data-id="${t.id}"><div class="ico">${TK_TIPO[t.tipo]?.[0] || '•'}</div>
+      <div class="grow"><b>#${t.numero} · ${esc(t.titulo)}</b><small>${esc(TK_TIPO[t.tipo]?.[1] || t.tipo)} · ${esc(nombre(t.creado_por))} · ${fechaTxt(t.creado)}</small>
+        <div class="chips u-mt4">${tkChip(t)}${ap ? `<span class="chip">👍 ${ap}</span>` : ''}${co ? `<span class="chip">💬 ${co}</span>` : ''}</div></div></div>`;
+  }).join('') : `<div class="empty">${N.nugget('pensando', { tam: 'md', anim: 'respirar' })}<p>${f === 'abiertos' ? 'No hay sugerencias abiertas.<br><small>Nugget espera tus ideas 🐾</small>' : 'Nada por aquí.'}</p></div>`}</section>
+  <button class="fab" data-a="nuevoTicket" aria-label="Nueva sugerencia">${I.plus}</button>`;
+}
+
+function sheetTicket(t) {
+  const r = t || { tipo: 'mejora' };
+  S.archivo = null;
+  abrirSheet(`${sheetHead(t ? `Editar sugerencia #${t.numero}` : 'Nueva sugerencia', 'Cuéntalo con tus palabras, sin tecnicismos')}
+  <form data-form="ticket"><input type="hidden" name="id" value="${esc(r.id || '')}">
+    <label class="f">¿Qué es?<select name="tipo">${Object.entries(TK_TIPO).map(([k, [ico, txt]]) => `<option value="${k}" ${r.tipo === k ? 'selected' : ''}>${ico} ${txt}</option>`).join('')}</select></label>
+    <label class="f">Título<small>Una frase corta</small><input type="text" name="titulo" minlength="3" maxlength="120" required value="${esc(r.titulo || '')}" placeholder="Ej: Que el balance muestre el año completo"></label>
+    <label class="f">Descripción<small>Qué pasa o qué te gustaría, y para qué te serviría</small><textarea name="descripcion" maxlength="2000" rows="5">${esc(r.descripcion || '')}</textarea></label>
+    ${t ? '' : `<label class="drop" id="drop">${I.camera}<b>Captura de pantalla (opcional)</b><small>Ayuda mucho cuando algo no funciona</small>
+      <input type="file" name="archivo" accept="image/*" class="hide" data-change="archivo"></label>`}
+    <button class="btn block" type="submit">${I.check} ${t ? 'Guardar cambios' : 'Enviar sugerencia'}</button>
+  </form>`);
+}
+async function guardarTicket(fd) {
+  const row = { tipo: fd.get('tipo'), titulo: String(fd.get('titulo')).trim().slice(0, 120), descripcion: String(fd.get('descripcion') || '').trim().slice(0, 2000) };
+  if (row.titulo.length < 3) throw new Error('Escribe un título un poco más largo');
+  const id = fd.get('id');
+  if (id) { await S.store.update('tickets', id, row); await log('ticket', id, 'Editó su sugerencia', null); return; }
+  row.creado_por = S.yo.id;
+  row.captura = await subirArchivoForm();
+  const n = await S.store.insert('tickets', row);
+  await log('ticket', n.id, `Nueva sugerencia #${n.numero}: ${row.titulo}`, null);
+  S.store.fn('notificar', { body: { evento: 'ticket_nuevo', ticket: n.id, detalle: `#${n.numero} ${row.titulo}` } }).catch(() => {});
+  S.ticketAbierto = n.id;
+}
+
+function sheetVerTicket(id) {
+  const t = S.db.tickets.find((x) => x.id === id);
+  if (!t) return;
+  S.ticketAbierto = id;
+  const ap = tkApoyos(id); const yoApoyo = ap.some((a) => a.miembro_id === S.yo.id);
+  const coms = tkComentarios(id);
+  const mio = t.creado_por === S.yo.id;
+  abrirSheet(`${sheetHead(`#${t.numero} · ${t.titulo}`, `${TK_TIPO[t.tipo]?.[0] || ''} ${TK_TIPO[t.tipo]?.[1] || ''} · ${nombre(t.creado_por)} · ${fechaTxt(t.creado)}`)}
+  <div class="chips">${tkChip(t)}${t.actualizado && t.actualizado !== t.creado ? `<span class="chip">Actualizado ${fechaTxt(t.actualizado)}</span>` : ''}</div>
+  ${t.descripcion ? `<div class="comment u-mt8 pre">${esc(t.descripcion)}</div>` : ''}
+  ${t.captura ? `<button class="btn ghost sm" data-a="verArchivo" data-p="${esc(t.captura)}">📎 Ver captura</button>` : ''}
+  ${t.respuesta ? `<div class="alert ok u-mt8">${I.check}<span><b>Respuesta${t.resuelto_por ? ` de ${esc(nombre(t.resuelto_por))}` : ''}:</b> ${esc(t.respuesta)}</span></div>` : ''}
+  <div class="btn-row">
+    ${!mio ? `<button class="btn ${yoApoyo ? 'sec' : 'ghost'} sm" data-a="apoyarTicket" data-id="${id}">👍 ${yoApoyo ? 'Me sumo (quitar)' : 'Me sumo'} · ${ap.length}</button>` : `<span class="muted"><small>👍 ${ap.length} apoyo${ap.length === 1 ? '' : 's'}</small></span>`}
+    ${mio && t.estado === 'nuevo' ? `<button class="btn ghost sm" data-a="editarTicket" data-id="${id}">${I.edit} Editar</button>` : ''}
+  </div>
+  ${esAdmin() ? `<form data-form="ticketAdmin" class="card u-mt12"><input type="hidden" name="id" value="${id}">
+    <b>Gestión (administrador)</b>
+    <label class="f">Estado<select name="estado">${Object.entries(TK_ESTADO).map(([k, [txt]]) => `<option value="${k}" ${t.estado === k ? 'selected' : ''}>${txt}</option>`).join('')}</select></label>
+    <label class="f">Respuesta para ${esc(nombre(t.creado_por))}<small>Se le avisa por correo y notificación</small><textarea name="respuesta" maxlength="1000" rows="3">${esc(t.respuesta || '')}</textarea></label>
+    <button class="btn block" type="submit">Guardar y avisar</button></form>` : ''}
+  <div class="sec-t"><h2>Conversación</h2><small>${coms.length}</small></div>
+  ${coms.map((c) => `<div class="comment"><b>${esc(nombre(c.miembro_id))}</b> · <small>${fechaHora(c.creado)}</small><br><span class="pre">${esc(c.texto)}</span></div>`).join('') || '<p class="muted"><small>Aún no hay comentarios.</small></p>'}
+  <form data-form="ticketComentario" class="u-mt8"><input type="hidden" name="id" value="${id}">
+    <label class="f">Agregar un comentario<textarea name="texto" maxlength="1000" rows="2" required placeholder="Más detalles, una duda, o si ya funciona…"></textarea></label>
+    <button class="btn sec block" type="submit">💬 Comentar</button></form>`);
+}
+
+// Texto con los tickets abiertos, listo para pegar en el chat con Claude
+function textoTicketsParaClaude() {
+  const abiertos = S.db.tickets.filter(tkAbierto).sort((a, b) => a.numero - b.numero);
+  return `Sugerencias abiertas de NuggetApp (${abiertos.length}):\n\n` + abiertos.map((t) => {
+    const coms = tkComentarios(t.id).map((c) => `   - ${nombre(c.miembro_id)}: ${c.texto}`).join('\n');
+    return `#${t.numero} [${TK_TIPO[t.tipo]?.[1] || t.tipo} · ${TK_ESTADO[t.estado]?.[0]} · 👍 ${tkApoyos(t.id).length}] ${t.titulo}\n   Propuesto por ${nombre(t.creado_por)} el ${fechaTxt(t.creado)}${t.descripcion ? `\n   ${t.descripcion.replace(/\n/g, '\n   ')}` : ''}${coms ? `\n   Comentarios:\n${coms}` : ''}`;
+  }).join('\n\n');
 }
 
 // ----- Presupuestos -----
@@ -1622,7 +1747,7 @@ function leerHash() {
   if (!h) return;
   if (h.startsWith('chat')) { S.tab = 'chat'; S.sub = null; S.conv = h.startsWith('chat-') ? h.slice(5) : CONV_FAMILIA; }
   else if (['inicio', 'ingresos', 'costos', 'aprobar', 'balance'].includes(h)) { S.tab = h; S.sub = null; }
-  else if (h === 'prestamos') { S.sub = 'prestamos'; }
+  else if (h === 'prestamos' || h === 'tickets') { S.sub = h; }
   history.replaceState(null, '', location.pathname);
 }
 window.addEventListener('hashchange', () => { if (S.db) { leerHash(); render(); scrollTo(0, 0); } });
@@ -1760,6 +1885,23 @@ const A = {
   leerIA, verArchivo: (el) => verArchivo(el.dataset.p),
   nuevoCosto: () => sheetCosto(),
   editarCosto: (el) => sheetCosto(S.db.costos.find((c) => c.id === el.dataset.id)),
+  filtroTk: (el) => { S.filtroTk = el.dataset.f; render(); },
+  nuevoTicket: () => sheetTicket(),
+  verTicket: (el) => sheetVerTicket(el.dataset.id),
+  editarTicket: (el) => sheetTicket(S.db.tickets.find((t) => t.id === el.dataset.id)),
+  apoyarTicket: async (el) => {
+    const id = el.dataset.id; const ya = tkApoyos(id).some((a) => a.miembro_id === S.yo.id);
+    try {
+      if (ya) await S.store.removeWhere('ticket_apoyos', { ticket_id: id, miembro_id: S.yo.id });
+      else await S.store.insert('ticket_apoyos', { ticket_id: id, miembro_id: S.yo.id });
+      S.db = await S.store.loadAll(); render(); sheetVerTicket(id);
+    } catch (e) { toast(e.message, true); }
+  },
+  copiarTickets: async () => {
+    const txt = textoTicketsParaClaude();
+    try { await navigator.clipboard.writeText(txt); toast('Copiado: pégalo en el chat con Claude'); }
+    catch { abrirSheet(`${sheetHead('Copia este texto', 'y pégalo en el chat con Claude')}<textarea class="copiable" rows="14" readonly>${esc(txt)}</textarea>`); }
+  },
   sugerirCambio: (el) => sheetCosto(S.db.costos.find((c) => c.id === el.dataset.id), 'sugerir'),
   verCosto: (el) => sheetVerCosto(el.dataset.id),
   filtroCostos: (el) => { S.filtroCostos = el.dataset.f; render(); },
@@ -1855,6 +1997,25 @@ const FORMS = {
     await log('ajustes', null, 'Reglas del hogar actualizadas', { regla: data.regla, plazo: data.plazo_dias });
   }, 'Reglas guardadas'),
   chat: (fd) => enviarMensaje(fd),
+  ticket: (fd) => { S.ticketAbierto = null; return guardar(async () => { await guardarTicket(fd); }, fd.get('id') ? 'Sugerencia actualizada' : '¡Gracias! Sugerencia enviada').then((ok) => { if (ok && S.ticketAbierto && !fd.get('id')) sheetVerTicket(S.ticketAbierto); }); },
+  ticketAdmin: (fd) => guardar(async () => {
+    const id = fd.get('id'); const t = S.db.tickets.find((x) => x.id === id);
+    const patch = { estado: fd.get('estado'), respuesta: String(fd.get('respuesta') || '').trim().slice(0, 1000) || null };
+    if (['resuelto', 'descartado'].includes(patch.estado) && tkAbierto(t)) patch.resuelto_por = S.yo.id;
+    await S.store.update('tickets', id, patch);
+    await log('ticket', id, `Sugerencia #${t.numero}: ${TK_ESTADO[patch.estado][0]}${patch.respuesta ? ' · ' + patch.respuesta : ''}`, null);
+    if (t.creado_por !== S.yo.id) S.store.fn('notificar', { body: { evento: 'ticket_respuesta', ticket: id, detalle: `#${t.numero} ${t.titulo}: ${TK_ESTADO[patch.estado][0]}${patch.respuesta ? ` — ${patch.respuesta}` : ''}` } }).catch(() => {});
+  }, 'Sugerencia actualizada').then((ok) => { if (ok) sheetVerTicket(fd.get('id')); }),
+  ticketComentario: async (fd) => {
+    const id = fd.get('id'); const texto = String(fd.get('texto') || '').trim().slice(0, 1000);
+    if (!texto) return;
+    try {
+      await S.store.insert('ticket_comentarios', { ticket_id: id, miembro_id: S.yo.id, texto });
+      const t = S.db.tickets.find((x) => x.id === id);
+      S.store.fn('notificar', { body: { evento: 'ticket_comentario', ticket: id, detalle: `#${t.numero} ${t.titulo} — ${S.yo.nombre}: ${texto}` } }).catch(() => {});
+      S.db = await S.store.loadAll(); sheetVerTicket(id);
+    } catch (e) { toast(e.message, true); }
+  },
   recordarAhora: async (fd) => {
     const btn = $('form[data-form=recordarAhora] button'); if (btn) btn.disabled = true;
     try {
