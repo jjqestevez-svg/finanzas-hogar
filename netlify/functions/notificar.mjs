@@ -13,6 +13,7 @@ const EVENTOS = {
   rechazo: ['Una solicitud fue rechazada y quedó en discusión', '/#aprobar'],
   cierre: ['Se cerró el balance del mes', '/#balance'],
   recordatorio: ['Recordatorio de NuggetApp', '/'],
+  tope_bolsa: ['Una bolsa de compras llegó a su tope', '/#costos'],
 };
 
 export default async (req) => {

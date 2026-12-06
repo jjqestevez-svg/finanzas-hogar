@@ -403,3 +403,7 @@ textarea.copiable { width: 100%; font: 13px/1.4 ui-monospace, Menlo, monospace; 
 .delta { font-size: .85rem; font-weight: 600; background: rgba(255,255,255,.18); padding: 2px 8px; border-radius: 999px; }
 .meta { position: relative; margin-top: 12px; }
 .marca50 { position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; background: #fff; border-radius: 2px; opacity: .9; }
+
+/* ---------- Bolsas de compras ---------- */
+.btn-compra { flex-direction: column; gap: 2px; min-height: 58px; }
+.btn-compra small { color: #ffedd5; font-weight: 400; font-size: .75rem; }

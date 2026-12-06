@@ -2,8 +2,8 @@
 //  Núcleo: utilidades y TODA la lógica de cálculo (funciones puras).
 // =====================================================================
 
-export const PERIODOS = { semanal: 1, mensual: 1, bimestral: 2, trimestral: 3, semestral: 6, anual: 12, unico: 0 };
-export const PERIODO_TXT = { semanal: 'Semanal', mensual: 'Mensual', bimestral: 'Bimestral', trimestral: 'Trimestral', semestral: 'Semestral', anual: 'Anual', unico: 'Único' };
+export const PERIODOS = { bolsa: 1, semanal: 1, mensual: 1, bimestral: 2, trimestral: 3, semestral: 6, anual: 12, unico: 0 };
+export const PERIODO_TXT = { bolsa: 'Bolsa (compras sueltas)', semanal: 'Semanal', mensual: 'Mensual', bimestral: 'Bimestral', trimestral: 'Trimestral', semestral: 'Semestral', anual: 'Anual', unico: 'Único' };
 export const TIPOS_INGRESO = {
   sueldo: 'Sueldo líquido', honorarios: 'Boleta de honorarios', retiro_empresa: 'Retiro de empresa',
   dividendo: 'Dividendos', arriendo: 'Arriendo', bono: 'Bono', variable: 'Ingreso variable', otro: 'Otro',
@@ -87,6 +87,7 @@ export function provisionMensual(c, rates) {
 // ¿Corresponde pagar este costo en el mes? (para avisos "por pagar")
 export function vencePagoEnMes(c, mes) {
   if (!costoActivoEnMes(c, mes)) return false;
+  if (c.periodicidad === 'bolsa') return false; // compras sueltas: 0, 1 o muchas al mes, nunca "por pagar"
   if (c.periodicidad === 'mensual' || c.periodicidad === 'semanal') return true;
   if (c.periodicidad === 'unico') return mes === c.mes_inicio;
   const m = Number(mes.slice(5));
@@ -106,6 +107,16 @@ export function semanasDelMes(mes, hastaHoy = false) {
   let n = 0;
   for (let d = 1; d <= tope; d++) if (new Date(y, m - 1, d).getDay() === 1) n++;
   return n;
+}
+
+// ---------- bolsas (compras sueltas: supermercado, pan, farmacia…) ----------
+export const esBolsa = (c) => c?.periodicidad === 'bolsa';
+export const gastadoBolsa = (c, pagos, mes) => pagos.filter((p) => p.costo_id === c.id && p.mes === mes).reduce((s, p) => s + Number(p.monto_clp), 0);
+// Promedio de los últimos 3 meses con compras (para el estimado mensual)
+export function promedioBolsa(c, pagos, mes) {
+  const meses = [1, 2, 3].map((i) => addMes(mes, -i));
+  const tot = meses.map((m) => gastadoBolsa(c, pagos, m)).filter((v) => v > 0);
+  return tot.length ? Math.round(tot.reduce((s, v) => s + v, 0) / tot.length) : 0;
 }
 
 // ---------- aprobaciones ----------
