@@ -90,7 +90,7 @@ create table if not exists public.costos (
   id               uuid primary key default gen_random_uuid(),
   nombre           text not null check (char_length(nombre) between 1 and 80),
   categoria        text not null,
-  periodicidad     text not null check (periodicidad in ('semanal','mensual','bimestral','trimestral','semestral','anual','unico')),
+  periodicidad     text not null check (periodicidad in ('bolsa','semanal','mensual','bimestral','trimestral','semestral','anual','unico')),
   provisionar      boolean not null default true,
   mes_vencimiento  int check (mes_vencimiento between 1 and 12),
   moneda           text not null default 'CLP' check (moneda in ('CLP','UF','USD')),
@@ -115,7 +115,7 @@ alter table public.costos add column if not exists variable boolean not null def
 alter table public.costos add column if not exists propuesto_por uuid references public.miembros(id);  -- autor de la ronda vigente (sugerencias de cambio)
 alter table public.costos drop constraint if exists costos_periodicidad_check;
 alter table public.costos add constraint costos_periodicidad_check
-  check (periodicidad in ('semanal','mensual','bimestral','trimestral','semestral','anual','unico'));
+  check (periodicidad in ('bolsa','semanal','mensual','bimestral','trimestral','semestral','anual','unico'));
 
 create table if not exists public.pagos (
   id              uuid primary key default gen_random_uuid(),
